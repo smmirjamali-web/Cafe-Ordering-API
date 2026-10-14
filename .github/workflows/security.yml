@@ -1,0 +1,64 @@
+name: Security and Django checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: shahin_cafe
+          POSTGRES_USER: shahin_user
+          POSTGRES_PASSWORD: test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U shahin_user -d shahin_cafe"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SECRET_KEY: ci-only-not-a-production-secret-0123456789-abcdefghijklmnop
+      DEBUG: 'True'
+      ALLOWED_HOSTS: localhost,127.0.0.1
+      DB_NAME: shahin_cafe
+      DB_USER: shahin_user
+      DB_PASSWORD: test-password
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      CELERY_BROKER_URL: memory://
+      CELERY_RESULT_BACKEND: cache+memory://
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install security scanners
+        run: python -m pip install pip-audit bandit
+      - name: Run Django tests
+        run: python manage.py test
+      - name: Check Django configuration
+        run: python manage.py check
+      - name: Test production security settings
+        run: DEBUG=False python manage.py test config.tests.ProductionSecuritySettingsTests
+      - name: Check production security settings
+        env:
+          DEBUG: 'False'
+          SECURE_SSL_REDIRECT: 'True'
+          SECURE_HSTS_SECONDS: '31536000'
+        run: python manage.py check --deploy
+      - name: Audit Python dependencies
+        run: python -m pip_audit -r requirements.txt
+      - name: Run Bandit
+        run: bandit -r config menu orders users discounts notifications payments

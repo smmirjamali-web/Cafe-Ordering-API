@@ -185,3 +185,11 @@ To add production frontend URLs, update `CORS_ALLOWED_ORIGINS` in `config/settin
 - The API uses **session authentication** by default — JWT can be added later
 - Media files (product images) are served from `/media/` in development
 - `permission_classes = []` is set on all viewsets for now — **add proper permissions before deploying to production**
+
+## Production security configuration
+
+When `DEBUG=False`, HTTPS redirection is enabled by default and HSTS defaults to one year. Set `SECURE_SSL_REDIRECT=False` only for a deliberate, documented environment exception. Before enabling these settings, configure the hosting reverse proxy to terminate TLS and overwrite `X-Forwarded-Proto`; never trust that header from arbitrary clients. Enable HSTS only after HTTPS works reliably for every relevant hostname.
+
+The API uses DRF anonymous and authenticated-user throttles by default (`60/min` and `120/min`). Override these with `API_ANON_THROTTLE_RATE` and `API_USER_THROTTLE_RATE` after load testing and confirming the cache backend is shared across application workers. These application throttles complement, but do not replace, edge-level abuse controls.
+
+The security workflow runs tests, Django checks, dependency auditing, and Bandit on pushes and pull requests. A passing workflow does not replace staging validation of TLS, secrets, backups, health checks, resource limits, or rollback procedures on the actual hosting platform.

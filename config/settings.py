@@ -68,11 +68,14 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 # Enable them only after confirming the production proxy configuration.
 SECURE_SSL_REDIRECT = os.getenv(
     'SECURE_SSL_REDIRECT',
-    'False'
+    str(not DEBUG),
 ).strip().lower() in {'true', '1', 'yes', 'on'}
 
 SECURE_HSTS_SECONDS = int(
-    os.getenv('SECURE_HSTS_SECONDS', '0')
+    os.getenv(
+        'SECURE_HSTS_SECONDS',
+        '31536000' if not DEBUG else '0',
+    )
 )
 
 ROOT_URLCONF = 'config.urls'
@@ -147,6 +150,14 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
     ],
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': os.getenv('API_ANON_THROTTLE_RATE', '60/min'),
+        'user': os.getenv('API_USER_THROTTLE_RATE', '120/min'),
+    },
 }
 
 SPECTACULAR_SETTINGS = {
