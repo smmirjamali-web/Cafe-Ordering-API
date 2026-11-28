@@ -1,4 +1,4 @@
-# Shahin Cafe — Backend API
+# Cafe Ordering API
 
 A REST API backend for a café ordering system, built with Django and Django REST Framework.
 It handles the menu, table QR codes, guest and registered orders, discount codes, online payment through Zarinpal, and SMS order notifications.
@@ -33,7 +33,7 @@ This is a backend-only project (no frontend). The interface language is Persian 
 ## Project Structure
 
 ```
-ShahinCafe/
+Cafe-Ordering-API/
 ├── config/           # Settings, URL routing, Celery app
 ├── menu/             # Categories, menu items, tables, QR codes
 ├── orders/           # Orders, order items, payment records
@@ -50,8 +50,8 @@ ShahinCafe/
 ### 1. Clone and create a virtual environment
 
 ```bash
-git clone https://github.com/smmirjamali-web/ShahinCaffe.git
-cd ShahinCaffe
+git clone https://github.com/smmirjamali-web/Cafe-Ordering-API.git
+cd Cafe-Ordering-API
 python -m venv venv
 source venv/bin/activate      # Linux / macOS
 venv\Scripts\activate         # Windows
@@ -74,7 +74,7 @@ DEBUG=True
 ALLOWED_HOSTS=localhost,127.0.0.1
 
 # Database (PostgreSQL)
-DB_NAME=shahin_cafe
+DB_NAME=cafe_ordering
 DB_USER=postgres
 DB_PASSWORD=your-db-password
 DB_HOST=localhost
