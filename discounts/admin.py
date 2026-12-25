@@ -1,14 +1,16 @@
 from django.contrib import admin
+
 from .models import DiscountCode, DiscountCodeUsage
+
 
 @admin.register(DiscountCode)
 class DiscountCodeAdmin(admin.ModelAdmin):
-    list_display = ['code', 'discount_type', 'discount_value', 'is_active', 
+    list_display = ['code', 'discount_type', 'discount_value', 'is_active',
                     'current_usage', 'max_total_usage']
     list_filter = ['discount_type', 'is_active', 'created_at']
     search_fields = ['code', 'description']
     readonly_fields = ['created_at', 'updated_at']
-    
+
     fieldsets = (
         ('اطلاعات کد', {
             'fields': ('code', 'description', 'is_active')

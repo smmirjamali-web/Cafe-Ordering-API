@@ -1,6 +1,7 @@
-from django.urls import path, include
+from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from .views import DiscountCodeViewSet, DiscountCodeUsageViewSet
+
+from .views import DiscountCodeUsageViewSet, DiscountCodeViewSet
 
 router = DefaultRouter()
 router.register(r'codes', DiscountCodeViewSet, basename='discount-code')

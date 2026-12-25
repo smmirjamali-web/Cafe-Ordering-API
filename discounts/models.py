@@ -1,9 +1,9 @@
 from decimal import Decimal
 
-from django.db import models
 from django.conf import settings
-from django.utils import timezone
 from django.core.validators import MinValueValidator
+from django.db import models
+from django.utils import timezone
 
 
 class DiscountCode(models.Model):
@@ -33,7 +33,7 @@ class DiscountCode(models.Model):
     )
 
     discount_value = models.DecimalField(
-        max_digits=5,
+        max_digits=12,
         decimal_places=2,
         validators=[MinValueValidator(0)],
         verbose_name="مقدار تخفیف",
@@ -44,6 +44,7 @@ class DiscountCode(models.Model):
         decimal_places=0,
         null=True,
         blank=True,
+        validators=[MinValueValidator(0)],
         verbose_name="حداکثر تخفیف (تومان)",
     )
 
@@ -51,6 +52,7 @@ class DiscountCode(models.Model):
         max_digits=10,
         decimal_places=0,
         default=0,
+        validators=[MinValueValidator(0)],
         verbose_name="حداقل مبلغ سفارش",
     )
 
@@ -153,7 +155,7 @@ class DiscountCode(models.Model):
             discount = self.discount_value
 
         # تخفیف هرگز نباید از مبلغ سفارش بیشتر باشد.
-        discount = min(discount, order_amount)
+        discount = max(Decimal(0), min(discount, order_amount))
 
         # مبالغ پروژه به تومان و بدون اعشار محاسبه می‌شوند.
         return int(discount)
@@ -184,7 +186,8 @@ class DiscountCodeUsage(models.Model):
     )
 
     # فعلاً مطابق ساختار فعلی پروژه، شناسه سفارش ذخیره می‌شود.
-    order_id = models.IntegerField(
+    order_id = models.BigIntegerField(
+        db_index=True,
         null=True,
         blank=True,
         verbose_name="شماره سفارش",
