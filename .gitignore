@@ -29,3 +29,7 @@ Thumbs.db
 
 # Generated static files on persistent storage
 /public/
+
+# Test coverage
+.coverage
+coverage.xml

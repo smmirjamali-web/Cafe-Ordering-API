@@ -2,13 +2,12 @@ from decimal import Decimal
 
 from django.test import TestCase
 from django.urls import reverse
-
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from users.models import CustomUser, GuestCustomer
 from menu.models import Category, MenuItem
 from orders.models import Order, OrderItem
+from users.models import CustomUser, GuestCustomer
 
 
 class OrderAPITests(TestCase):
@@ -143,7 +142,7 @@ class OrderAPITests(TestCase):
 
         returned_ids = {
             order['id']
-            for order in response.data
+            for order in response.data['results']
         }
 
         self.assertIn(self.order_a.id, returned_ids)
@@ -267,6 +266,10 @@ class OrderAPITests(TestCase):
             status.HTTP_201_CREATED,
         )
 
+        self.assertNotIn('guest_customer', response.data)
+        self.assertNotIn('user_name', response.data)
+        self.assertNotIn('user_phone', response.data)
+
         created_order = Order.objects.get(
             id=response.data['id']
         )
@@ -281,3 +284,48 @@ class OrderAPITests(TestCase):
             created_order.guest_customer.phone_number,
             '09120000013',
         )
+    def test_invalid_item_leaves_no_order_or_guest(self):
+        previous_orders = Order.objects.count()
+        previous_items = OrderItem.objects.count()
+        response = self.client.post(reverse('order-list'), {
+            'guest_phone': '09120000991',
+            'items': [
+                {'menu_item_id': self.menu_item.pk, 'quantity': 1},
+                {'menu_item_id': self.menu_item.pk + 100, 'quantity': 1},
+            ],
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Order.objects.count(), previous_orders)
+        self.assertEqual(OrderItem.objects.count(), previous_items)
+        self.assertFalse(GuestCustomer.objects.filter(phone_number='09120000991').exists())
+
+    def test_admin_can_open_order_change_form(self):
+        self.user_a.is_staff = True
+        self.user_a.is_superuser = True
+        self.user_a.save(update_fields=['is_staff', 'is_superuser'])
+        self.client.force_login(self.user_a)
+        response = self.client.get(reverse('admin:orders_order_change', args=[self.order_a.pk]))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_admin_can_create_order_with_catalog_price(self):
+        self.user_a.is_staff = True
+        self.user_a.is_superuser = True
+        self.user_a.save(update_fields=['is_staff', 'is_superuser'])
+        self.client.force_login(self.user_a)
+        response = self.client.post(reverse('admin:orders_order_add'), {
+            'user': self.user_b.pk,
+            'delivery_method': 'delivery',
+            'delivery_address': 'Admin test address',
+            'items-TOTAL_FORMS': '1',
+            'items-INITIAL_FORMS': '0',
+            'items-MIN_NUM_FORMS': '0',
+            'items-MAX_NUM_FORMS': '100',
+            'items-0-menu_item': self.menu_item.pk,
+            'items-0-quantity': '2',
+            'items-0-price': '1',
+            '_save': 'Save',
+        })
+        self.assertEqual(response.status_code, 302)
+        order = Order.objects.get(delivery_address='Admin test address')
+        self.assertEqual(order.total_amount, self.menu_item.price * 2)
+        self.assertEqual(order.items.get().price, self.menu_item.price)

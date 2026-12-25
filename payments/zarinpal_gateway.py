@@ -1,14 +1,33 @@
 """درگاه پرداخت زرین‌پال."""
 
+from threading import local
+
 import requests
 from django.conf import settings
 
+_http = local()
+
+
+def gateway_session():
+    if not hasattr(_http, 'session'):
+        _http.session = requests.Session()
+    return _http.session
+
 
 class ZarinpalGateway:
+    @staticmethod
+    def configured_merchant_id(fallback=''):
+        if settings.ZARINPAL_SANDBOX:
+            return settings.ZARINPAL_SANDBOX_MERCHANT_ID
+        return settings.ZARINPAL_MERCHANT_ID or fallback
+
+    @staticmethod
+    def payment_url(authority):
+        host = 'sandbox.zarinpal.com' if settings.ZARINPAL_SANDBOX else 'www.zarinpal.com'
+        return f'https://{host}/pg/StartPay/{authority}'
+
     def __init__(self, merchant_id=None, api_url=None):
-        self.merchant_id = (
-            merchant_id or settings.ZARINPAL_MERCHANT_ID
-        )
+        self.merchant_id = merchant_id or self.configured_merchant_id()
 
         self.api_url = (
             api_url or settings.ZARINPAL_API_URL
@@ -61,10 +80,10 @@ class ZarinpalGateway:
         }
 
         try:
-            response = requests.post(
+            response = gateway_session().post(
                 self.request_url,
                 json=data,
-                timeout=15,
+                timeout=(3, 10),
             )
 
             result = response.json()
@@ -98,7 +117,13 @@ class ZarinpalGateway:
                 'error': 'درگاه پرداخت درخواست را نپذیرفت.',
             }
 
-        gateway_data = result.get('data') or {}
+        gateway_data = result.get('data') if isinstance(result, dict) else None
+        if not isinstance(gateway_data, dict):
+            return {
+                'success': False,
+                'retryable': not (isinstance(result, dict) and isinstance(result.get('errors'), dict)),
+                'error': 'ساختار پاسخ درگاه معتبر نیست.',
+            }
 
         if (
             gateway_data.get('code') == 100
@@ -109,10 +134,7 @@ class ZarinpalGateway:
             return {
                 'success': True,
                 'authority': authority,
-                'payment_url': (
-                    'https://www.zarinpal.com/pg/StartPay/'
-                    f'{authority}'
-                ),
+                'payment_url': self.payment_url(authority),
             }
 
         return {
@@ -144,10 +166,10 @@ class ZarinpalGateway:
         }
 
         try:
-            response = requests.post(
+            response = gateway_session().post(
                 self.verify_url,
                 json=data,
-                timeout=15,
+                timeout=(3, 10),
             )
         except requests.RequestException:
             return {

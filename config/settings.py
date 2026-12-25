@@ -230,6 +230,27 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Tehran'
+CELERY_BEAT_SCHEDULE = {
+    'dispatch-order-notifications': {
+        'task': 'notifications.tasks.dispatch_order_notifications',
+        'schedule': 15.0,
+    },
+    'retry-payment-verifications': {
+        'task': 'payments.tasks.retry_payment_verifications',
+        'schedule': 30.0,
+    },
+}
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {'application': {'format': '%(asctime)s %(levelname)s %(name)s %(message)s'}},
+    'handlers': {'application': {'class': 'logging.StreamHandler', 'formatter': 'application'}},
+    'loggers': {
+        name: {'handlers': ['application'], 'level': os.getenv('APP_LOG_LEVEL', 'INFO'), 'propagate': False}
+        for name in ('orders', 'payments', 'notifications', 'users')
+    },
+}
 
 # Email
 EMAIL_BACKEND = os.getenv(
@@ -244,7 +265,11 @@ EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 
 # Payment Gateway
 ZARINPAL_MERCHANT_ID = os.getenv('ZARINPAL_MERCHANT_ID', '')
-ZARINPAL_API_URL = 'https://api.zarinpal.com/pg/v4'
+ZARINPAL_SANDBOX = os.getenv('ZARINPAL_SANDBOX', 'False').lower() == 'true'
+ZARINPAL_SANDBOX_MERCHANT_ID = os.getenv('ZARINPAL_SANDBOX_MERCHANT_ID', '')
+ZARINPAL_API_URL = (
+    'https://sandbox.zarinpal.com/pg/v4' if ZARINPAL_SANDBOX else 'https://api.zarinpal.com/pg/v4'
+)
 
 # SMS Service
 KAVEH_NEGAR_API_KEY = os.getenv('KAVEH_NEGAR_API_KEY', '')

@@ -6,9 +6,10 @@ from rest_framework.response import Response
 
 from .models import DiscountCode, DiscountCodeUsage
 from .serializers import (
-    DiscountCodeSerializer,
     DiscountCodeDetailSerializer,
+    DiscountCodeSerializer,
     DiscountCodeUsageSerializer,
+    ValidateDiscountSerializer,
 )
 
 
@@ -53,6 +54,7 @@ class DiscountCodeViewSet(viewsets.ReadOnlyModelViewSet):
 
         return [IsAdminUser()]
 
+    @extend_schema(request=ValidateDiscountSerializer)
     @action(
         detail=False,
         methods=['post']
@@ -62,41 +64,10 @@ class DiscountCodeViewSet(viewsets.ReadOnlyModelViewSet):
         بررسی اولیه معتبر بودن کد تخفیف.
         """
 
-        code_str = request.data.get('code')
-        order_amount = request.data.get(
-            'order_amount',
-            0
-        )
-
-        if not code_str:
-            return Response(
-                {
-                    'valid': False,
-                    'error': 'کد تخفیف الزامی است.',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        try:
-            order_amount = int(order_amount)
-
-        except (TypeError, ValueError):
-            return Response(
-                {
-                    'valid': False,
-                    'error': 'مبلغ سفارش نامعتبر است.',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if order_amount < 0:
-            return Response(
-                {
-                    'valid': False,
-                    'error': 'مبلغ سفارش نمی‌تواند منفی باشد.',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        serializer = ValidateDiscountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        code_str = serializer.validated_data['code']
+        order_amount = serializer.validated_data['order_amount']
 
         code = (
             DiscountCode.objects
