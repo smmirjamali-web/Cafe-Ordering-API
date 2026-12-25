@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -28,12 +29,12 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    
+
     'rest_framework',
     'corsheaders',
     'django_filters',
     'drf_spectacular',
-    
+
     'menu',
     'orders',
     'users',
@@ -63,7 +64,8 @@ SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
 
 # Trust the original HTTPS scheme forwarded by the trusted proxy.
-SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+if os.getenv('TRUST_PROXY_SSL_HEADER', 'False').lower() == 'true':
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 # HTTPS settings are configured through environment variables.
 # Enable them only after confirming the production proxy configuration.
 SECURE_SSL_REDIRECT = os.getenv(
@@ -77,6 +79,9 @@ SECURE_HSTS_SECONDS = int(
         '31536000' if not DEBUG else '0',
     )
 )
+
+SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv('SECURE_HSTS_INCLUDE_SUBDOMAINS', 'False').lower() == 'true'
+SECURE_HSTS_PRELOAD = os.getenv('SECURE_HSTS_PRELOAD', 'False').lower() == 'true'
 
 ROOT_URLCONF = 'config.urls'
 
@@ -133,11 +138,26 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # Custom User Model
 AUTH_USER_MODEL = 'users.CustomUser'
 
+# DRF throttling and verification codes share the same production cache.
+CACHE_URL = os.getenv('CACHE_URL', '' if DEBUG else 'redis://127.0.0.1:6379/1')
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': CACHE_URL,
+        'OPTIONS': {'socket_connect_timeout': 2, 'socket_timeout': 2},
+    } if CACHE_URL else {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'cafe-development',
+    }
+}
+SIMPLE_JWT = {'CHECK_REVOKE_TOKEN': True} # nosec B105 - token revocation flag, not a credential
+
 # REST Framework
 REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
+    'NUM_PROXIES': int(os.getenv('API_NUM_PROXIES', '0')),
     'DEFAULT_FILTER_BACKENDS': [
         'rest_framework.filters.SearchFilter',
         'rest_framework.filters.OrderingFilter',
@@ -153,10 +173,12 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
         'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
         'anon': os.getenv('API_ANON_THROTTLE_RATE', '60/min'),
         'user': os.getenv('API_USER_THROTTLE_RATE', '120/min'),
+        'auth_sensitive': os.getenv('API_AUTH_THROTTLE_RATE', '20/min'),
     },
 }
 
@@ -166,10 +188,14 @@ SPECTACULAR_SETTINGS = {
     'VERSION': '1.0.0',
 
     'SERVE_INCLUDE_SCHEMA': False,
+    'ENUM_NAME_OVERRIDES': {
+        'OrderStatusEnum': 'orders.models.Order.STATUS_CHOICES',
+        'TransactionStatusEnum': 'payments.models.PaymentTransaction.STATUS_CHOICES',
+    },
 
     'SWAGGER_UI_SETTINGS': {
         'deepLinking': True,
-        'persistAuthorization': True,
+        'persistAuthorization': False,
         'displayOperationId': False,
         'defaultModelsExpandDepth': -1,
         'defaultModelExpandDepth': 0,
@@ -204,6 +230,27 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Tehran'
+CELERY_BEAT_SCHEDULE = {
+    'dispatch-order-notifications': {
+        'task': 'notifications.tasks.dispatch_order_notifications',
+        'schedule': 15.0,
+    },
+    'retry-payment-verifications': {
+        'task': 'payments.tasks.retry_payment_verifications',
+        'schedule': 30.0,
+    },
+}
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {'application': {'format': '%(asctime)s %(levelname)s %(name)s %(message)s'}},
+    'handlers': {'application': {'class': 'logging.StreamHandler', 'formatter': 'application'}},
+    'loggers': {
+        name: {'handlers': ['application'], 'level': os.getenv('APP_LOG_LEVEL', 'INFO'), 'propagate': False}
+        for name in ('orders', 'payments', 'notifications', 'users')
+    },
+}
 
 # Email
 EMAIL_BACKEND = os.getenv(
@@ -211,14 +258,18 @@ EMAIL_BACKEND = os.getenv(
     'django.core.mail.backends.console.EmailBackend'
 )
 EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com')
-EMAIL_PORT = int(os.getenv('EMAIL_PORT', 587))
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
 EMAIL_USE_TLS = True
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 
 # Payment Gateway
 ZARINPAL_MERCHANT_ID = os.getenv('ZARINPAL_MERCHANT_ID', '')
-ZARINPAL_API_URL = 'https://api.zarinpal.com/pg/v4'
+ZARINPAL_SANDBOX = os.getenv('ZARINPAL_SANDBOX', 'False').lower() == 'true'
+ZARINPAL_SANDBOX_MERCHANT_ID = os.getenv('ZARINPAL_SANDBOX_MERCHANT_ID', '')
+ZARINPAL_API_URL = (
+    'https://sandbox.zarinpal.com/pg/v4' if ZARINPAL_SANDBOX else 'https://api.zarinpal.com/pg/v4'
+)
 
 # SMS Service
 KAVEH_NEGAR_API_KEY = os.getenv('KAVEH_NEGAR_API_KEY', '')

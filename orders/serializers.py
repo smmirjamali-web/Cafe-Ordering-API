@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from users.phone import PhoneField
+
 from .models import Order, OrderItem, Payment
 
 
@@ -36,7 +38,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
             'total',
         ]
 
-    def get_menu_item_image(self, obj):
+    def get_menu_item_image(self, obj) -> str | None:
         if obj.menu_item.image:
             request = self.context.get('request')
 
@@ -49,16 +51,17 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
         return None
 
-    def get_total(self, obj):
-        return obj.get_total()
+    def get_total(self, obj) -> int:
+        return int(obj.get_total())
 
 
 class CreateOrderItemSerializer(serializers.Serializer):
-    menu_item_id = serializers.IntegerField(min_value=1)
-    quantity = serializers.IntegerField(min_value=1)
+    menu_item_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    quantity = serializers.IntegerField(min_value=1, max_value=100)
     notes = serializers.CharField(
         required=False,
-        allow_blank=True
+        allow_blank=True,
+        max_length=1000,
     )
 
 
@@ -149,8 +152,22 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             'created_at',
             'updated_at',
             'served_at',
+            'delivery_method',
+            'delivery_address',
         ]
 
+        read_only_fields = fields
+
+
+class GuestOrderDetailSerializer(OrderDetailSerializer):
+    user_name = None
+    user_phone = None
+
+    class Meta(OrderDetailSerializer.Meta):
+        fields = [
+            field for field in OrderDetailSerializer.Meta.fields
+            if field not in {'user', 'guest_customer', 'user_name', 'user_phone'}
+        ]
         read_only_fields = fields
 
 
@@ -158,14 +175,11 @@ class CreateOrderSerializer(serializers.Serializer):
     table_id = serializers.IntegerField(
         required=False,
         allow_null=True,
-        min_value=1
+        min_value=1,
+        max_value=2**63 - 1,
     )
 
-    guest_phone = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        max_length=11
-    )
+    guest_phone = PhoneField(required=False, allow_blank=True)
 
     guest_name = serializers.CharField(
         required=False,
@@ -174,23 +188,26 @@ class CreateOrderSerializer(serializers.Serializer):
     )
 
     delivery_method = serializers.ChoiceField(
-        choices=['pickup', 'delivery'],
+        choices=Order.DELIVERY_METHOD,
         default='pickup'
     )
 
     delivery_address = serializers.CharField(
         required=False,
-        allow_blank=True
+        allow_blank=True,
+        max_length=1000,
     )
 
     items = CreateOrderItemSerializer(
         many=True,
-        allow_empty=False
+        allow_empty=False,
+        max_length=100,
     )
 
     notes = serializers.CharField(
         required=False,
-        allow_blank=True
+        allow_blank=True,
+        max_length=1000,
     )
 
     def validate(self, attrs):
@@ -246,3 +263,10 @@ class PaymentSerializer(serializers.ModelSerializer):
         ]
 
         read_only_fields = fields
+
+class OrderStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=Order.STATUS_CHOICES)
+
+
+class TableOrdersSerializer(serializers.Serializer):
+    table_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
