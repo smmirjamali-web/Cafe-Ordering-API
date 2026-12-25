@@ -150,7 +150,7 @@ CACHES = {
         'LOCATION': 'cafe-development',
     }
 }
-SIMPLE_JWT = {'CHECK_REVOKE_TOKEN': True}
+SIMPLE_JWT = {'CHECK_REVOKE_TOKEN': True} # nosec B105 - token revocation flag, not a credential
 
 # REST Framework
 REST_FRAMEWORK = {
