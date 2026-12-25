@@ -1,164 +1,168 @@
-from rest_framework import viewsets, status
+from django.contrib.auth import update_session_auth_hash
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
+from drf_spectacular.utils import extend_schema
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
-from drf_spectacular.utils import extend_schema
-
 from .models import CustomUser, GuestCustomer
+from .permissions import IsOwnerOrStaff
+from .phone import send_phone_challenge, verify_phone_challenge
 from .serializers import (
-    CustomUserSerializer,
     CustomUserDetailSerializer,
     GuestCustomerSerializer,
+    GuestRegistrationSerializer,
+    PasswordChangeSerializer,
+    PhoneSerializer,
+    PhoneVerificationSerializer,
+    RegistrationSerializer,
 )
-from .permissions import IsOwnerOrStaff
 
 
-@extend_schema(tags=['Users'])
+@extend_schema(tags=["Users"])
 class CustomUserViewSet(viewsets.ModelViewSet):
     queryset = CustomUser.objects.all()
-    serializer_class = CustomUserSerializer
-    permission_classes = [IsAuthenticated]
+    serializer_class = CustomUserDetailSerializer
+
+    @property
+    def throttle_scope(self):
+        if getattr(self, "action", None) in {
+            "create",
+            "check_phone",
+            "request_phone_verification",
+            "change_password",
+            "change_phone",
+        }:
+            return "auth_sensitive"
+        return None
 
     def get_serializer_class(self):
-        if self.action == 'retrieve' or self.action == 'me':
-            return CustomUserDetailSerializer
-
-        return CustomUserSerializer
+        if self.action == "create":
+            return RegistrationSerializer
+        return super().get_serializer_class()
 
     def get_queryset(self):
-        """
-        staff همه کاربران را می‌بیند.
-        کاربر عادی فقط خودش را می‌بیند.
-        """
+        queryset = super().get_queryset()
         if self.request.user.is_staff:
-            return CustomUser.objects.all()
-
-        return CustomUser.objects.filter(
-            id=self.request.user.id
-        )
+            return queryset
+        return queryset.filter(pk=self.request.user.pk)
 
     def get_permissions(self):
-        """
-        ثبت‌نام و بررسی شماره تلفن عمومی هستند.
-        سایر عملیات نیاز به احراز هویت دارند.
-        """
-        if self.action in ['create', 'check_phone']:
+        if self.action in {"create", "check_phone", "request_phone_verification"}:
             return [AllowAny()]
+        return [IsAuthenticated(), IsOwnerOrStaff()]
 
-        return [
-            IsAuthenticated(),
-            IsOwnerOrStaff(),
-        ]
+    @extend_schema(responses={201: CustomUserDetailSerializer})
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        phone = data["phone_number"]
+        verify_phone_challenge(phone, data.pop("verification_code"))
+        if CustomUser.objects.filter(phone_number=phone).exists():
+            raise ValidationError({"phone_number": "ثبت‌نام با این شماره امکان‌پذیر نیست."})
+        try:
+            with transaction.atomic():
+                user = CustomUser.objects.create_user(**data)
+        except IntegrityError:
+            if not CustomUser.objects.filter(phone_number=phone).exists():
+                raise
+            raise ValidationError({"phone_number": "ثبت‌نام با این شماره امکان‌پذیر نیست."}) from None
+        return Response(CustomUserDetailSerializer(user).data, status=status.HTTP_201_CREATED)
 
-    @action(detail=False, methods=['get', 'patch'])
+    @action(detail=False, methods=["get", "patch"])
     def me(self, request):
-        """
-        دریافت یا ویرایش پروفایل کاربر فعلی.
-        """
+        if request.method == "GET":
+            return Response(self.get_serializer(request.user).data)
+        serializer = self.get_serializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
 
-        user = request.user
-
-        if request.method == 'GET':
-            serializer = CustomUserDetailSerializer(
-                user,
-                context={'request': request},
-            )
-
-            return Response(serializer.data)
-
-        serializer = CustomUserDetailSerializer(
-            user,
-            data=request.data,
-            partial=True,
-            context={'request': request},
-        )
-
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-
-        return Response(
-            serializer.errors,
-            status=status.HTTP_400_BAD_REQUEST,
-        )
-
-    @action(detail=False, methods=['post'])
+    @extend_schema(request=PhoneSerializer, responses={202: None})
+    @action(detail=False, methods=["post"])
     def check_phone(self, request):
-        """
-        بررسی وجود شماره تلفن.
-        """
+        serializer = PhoneSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response({"accepted": True}, status=status.HTTP_202_ACCEPTED)
 
-        phone = request.data.get('phone_number')
+    @extend_schema(request=PhoneSerializer, responses={202: None})
+    @action(detail=False, methods=["post"])
+    def request_phone_verification(self, request):
+        serializer = PhoneSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        owner = request.user.pk if request.user.is_authenticated else "registration"
+        send_phone_challenge(serializer.validated_data["phone_number"], owner=owner)
+        return Response({"accepted": True}, status=status.HTTP_202_ACCEPTED)
 
-        if not phone:
-            return Response(
-                {
-                    'error': 'شماره تلفن الزامی است',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+    @extend_schema(request=PhoneVerificationSerializer, responses={204: None})
+    @action(detail=False, methods=["post"])
+    def change_phone(self, request):
+        serializer = PhoneVerificationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        phone = serializer.validated_data["phone_number"]
+        verify_phone_challenge(
+            phone, serializer.validated_data["verification_code"], owner=request.user.pk
+        )
+        try:
+            with transaction.atomic():
+                user = CustomUser.objects.select_for_update().get(pk=request.user.pk)
+                user.phone_number = phone
+                user.username = phone
+                user.save(update_fields=["phone_number", "username", "updated_at"])
+        except IntegrityError:
+            if (
+                not CustomUser.objects.filter(phone_number=phone)
+                .exclude(pk=request.user.pk)
+                .exists()
+            ):
+                raise
+            raise ValidationError({"phone_number": "تغییر به این شماره امکان‌پذیر نیست."}) from None
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
-        exists = CustomUser.objects.filter(
-            phone_number=phone
-        ).exists()
+    @extend_schema(request=PasswordChangeSerializer, responses={204: None})
+    @action(detail=False, methods=["post"])
+    def change_password(self, request):
+        serializer = PasswordChangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            user = CustomUser.objects.select_for_update().get(pk=request.user.pk)
+            if not user.check_password(serializer.validated_data["current_password"]):
+                raise ValidationError({"current_password": "رمز فعلی معتبر نیست."})  # nosec B105 - validation text
+            new_password = serializer.validated_data["new_password"]
+            try:
+                validate_password(new_password, user)
+            except DjangoValidationError as exc:
+                raise ValidationError({"new_password": exc.messages}) from exc
+            user.set_password(new_password)
+            user.save(update_fields=["password", "updated_at"])
+        if hasattr(request, "session"):
+            update_session_auth_hash(request, user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
-        return Response({
-            'exists': exists,
-        })
 
-
-@extend_schema(tags=['Management - Guests'])
+@extend_schema(tags=["Management - Guests"])
 class GuestCustomerViewSet(viewsets.ModelViewSet):
     queryset = GuestCustomer.objects.all()
     serializer_class = GuestCustomerSerializer
-    permission_classes = [IsAuthenticated]
 
     def get_permissions(self):
-        """
-        ایجاد یا دریافت Guest Customer عمومی است.
-        مدیریت مهمان‌ها فقط برای Admin است.
-        """
-
-        if self.action == 'create_or_get':
+        if self.action == "create_or_get":
             return [AllowAny()]
-
         return [IsAdminUser()]
 
-    @action(detail=False, methods=['post'])
+    @extend_schema(request=GuestRegistrationSerializer, responses={201: None})
+    @action(detail=False, methods=["post"])
     def create_or_get(self, request):
-        """
-        ایجاد یا دریافت مشتری مهمان.
-        """
-
-        phone = request.data.get('phone_number')
-        name = request.data.get('name', 'میهمان')
-        email = request.data.get('email', '')
-
-        if not phone:
-            return Response(
-                {
-                    'error': 'شماره تلفن الزامی است',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        guest, created = GuestCustomer.objects.get_or_create(
-            phone_number=phone,
-            defaults={
-                'name': name,
-                'email': email,
-            },
+        serializer = GuestRegistrationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        GuestCustomer.objects.get_or_create(
+            phone_number=data["phone_number"],
+            defaults={"name": data["name"], "email": data["email"]},
         )
-
-        return Response(
-            {
-                'id': guest.id,
-                'created': created,
-            },
-            status=(
-                status.HTTP_201_CREATED
-                if created
-                else status.HTTP_200_OK
-            ),
-        )
+        return Response({"accepted": True}, status=status.HTTP_201_CREATED)

@@ -1,0 +1,81 @@
+name: Security and Django checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: shahin_cafe
+          POSTGRES_USER: shahin_user
+          POSTGRES_PASSWORD: test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U shahin_user -d shahin_cafe"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SECRET_KEY: ci-only-not-a-production-secret-0123456789-abcdefghijklmnop
+      DEBUG: 'True'
+      ALLOWED_HOSTS: localhost,127.0.0.1
+      DB_NAME: shahin_cafe
+      DB_USER: shahin_user
+      DB_PASSWORD: test-password
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      CACHE_URL: ''
+      CELERY_BROKER_URL: memory://
+      CELERY_RESULT_BACKEND: cache+memory://
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+      - name: Install Pillow build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install development checks
+        run: python -m pip install pip-audit bandit ruff==0.17.8 coverage==7.18.0
+      - name: Lint Python
+        run: ruff check config menu orders users discounts notifications payments
+      - name: Run Django tests with branch coverage
+        run: |
+          python -m coverage run --branch --source=config,menu,orders,users,discounts,notifications,payments manage.py test
+          python -m coverage report --omit='*/migrations/*,*/tests.py,*/test_*.py'
+          python -m coverage xml --omit='*/migrations/*,*/tests.py,*/test_*.py'
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage
+          path: coverage.xml
+      - name: Check migrations
+        run: python manage.py makemigrations --check --dry-run
+      - name: Check Django configuration
+        run: python manage.py check
+      - name: Test production security settings
+        run: DEBUG=False python manage.py test config.tests.ProductionSecuritySettingsTests
+      - name: Check production security settings
+        env:
+          DEBUG: 'False'
+          SECURE_SSL_REDIRECT: 'True'
+          SECURE_HSTS_SECONDS: '31536000'
+          SECURE_HSTS_INCLUDE_SUBDOMAINS: 'True'
+          SECURE_HSTS_PRELOAD: 'True'
+        run: python manage.py check --deploy --fail-level WARNING
+      - name: Audit Python dependencies
+        run: python scripts/audit_dependencies.py
+      - name: Run Bandit
+        run: bandit -r config menu orders users discounts notifications payments -x '*/tests.py,*/test_*.py'

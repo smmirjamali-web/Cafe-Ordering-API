@@ -4,15 +4,26 @@ from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from orders.models import Order
+
 from .models import PaymentGatewayConfig, PaymentTransaction
 from .serializers import (
+    InitiatePaymentSerializer,
+    PaymentCallbackSerializer,
     PaymentGatewayConfigSerializer,
     PaymentTransactionSerializer,
-    InitiatePaymentSerializer,
 )
 from .services import initiate_payment, verify_payment
 
-from orders.models import Order
+
+def payment_response(result):
+    if result['success']:
+        return Response(result)
+    if result.get('error_code') == 'conflict':
+        return Response(result, status=status.HTTP_409_CONFLICT)
+    if result.get('retryable'):
+        return Response(result, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return Response(result, status=status.HTTP_400_BAD_REQUEST)
 
 
 @extend_schema(tags=['Payment Methods'])
@@ -103,7 +114,7 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
                 user=request.user
             )
 
-        order = order_queryset.filter(
+        order = order_queryset.select_related('user', 'guest_customer').filter(
             id=data['order_id']
         ).first()
 
@@ -116,28 +127,12 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if order.payment_status == 'paid':
-            return Response(
-                {
-                    'success': False,
-                    'error': 'این سفارش قبلاً پرداخت شده است.',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        gateway_config = PaymentGatewayConfig.objects.filter(
-            gateway_name=data['gateway'],
-            is_active=True,
-        ).first()
-
-        if gateway_config is None:
-            return Response(
-                {
-                    'success': False,
-                    'error': 'درگاه پرداخت فعال نیست.',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        if order.payment_status != 'unpaid' or order.status == 'cancelled':
+            return payment_response({
+                'success': False,
+                'error_code': 'conflict',
+                'error': 'وضعیت سفارش اجازه شروع پرداخت را نمی‌دهد.',
+            })
 
         # اطلاعات مشتری از سفارش ذخیره‌شده خوانده می‌شود.
         customer_phone = order.get_customer_phone() or ''
@@ -154,21 +149,11 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         result = initiate_payment(
             order_id=order.id,
             gateway_name=data['gateway'],
-            callback_url=gateway_config.callback_url,
             customer_email=customer_email,
             customer_phone=customer_phone,
         )
 
-        if not result['success']:
-            return Response(
-                result,
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        return Response(
-            result,
-            status=status.HTTP_200_OK,
-        )
+        return payment_response(result)
 
     @action(
         detail=False,
@@ -182,50 +167,7 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         با درگاه بررسی می‌شود.
         """
 
-        if request.method == 'GET':
-            callback_data = request.query_params
-        else:
-            callback_data = request.data
-
-        authority = (
-            callback_data.get('Authority')
-            or callback_data.get('authority')
-        )
-
-        payment_status = (
-            callback_data.get('Status')
-            or callback_data.get('status')
-        )
-
-        if not authority:
-            return Response(
-                {
-                    'success': False,
-                    'error': 'شناسه پرداخت در درخواست وجود ندارد.',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if payment_status not in ('OK', 'NOK'):
-            return Response(
-                {
-                    'success': False,
-                    'error': 'وضعیت بازگشتی درگاه معتبر نیست.',
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # مبلغ از callback دریافت نمی‌شود.
-        # سرویس مبلغ ذخیره‌شده در دیتابیس را استفاده می‌کند.
-        result = verify_payment(authority)
-
-        if not result['success']:
-            return Response(
-                result,
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        return Response(
-            result,
-            status=status.HTTP_200_OK,
-        )
+        callback_data = request.query_params if request.method == 'GET' else request.data
+        serializer = PaymentCallbackSerializer(data=callback_data)
+        serializer.is_valid(raise_exception=True)
+        return payment_response(verify_payment(serializer.validated_data['authority']))
