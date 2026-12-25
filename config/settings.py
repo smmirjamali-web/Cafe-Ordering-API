@@ -235,6 +235,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'notifications.tasks.dispatch_order_notifications',
         'schedule': 15.0,
     },
+    'retry-payment-verifications': {
+        'task': 'payments.tasks.retry_payment_verifications',
+        'schedule': 30.0,
+    },
 }
 
 LOGGING = {

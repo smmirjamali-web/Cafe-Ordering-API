@@ -1,17 +1,16 @@
-import requests
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+import requests
 from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
-
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from users.models import CustomUser
-from orders.models import Order
+from notifications.models import OrderNotificationEvent
+from orders.models import Order, Payment
 from payments.models import (
     PaymentGatewayConfig,
     PaymentReservationResolution,
@@ -23,6 +22,7 @@ from payments.services import (
     verify_payment,
 )
 from payments.zarinpal_gateway import ZarinpalGateway
+from users.models import CustomUser
 
 
 class PaymentAPITests(TestCase):
@@ -166,7 +166,7 @@ class PaymentAPITests(TestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_409_CONFLICT,
         )
 
     def test_callback_with_unknown_authority_is_rejected(self):
@@ -224,7 +224,6 @@ class VerifyPaymentServiceTests(TestCase):
         PaymentGatewayConfig.objects.create(
             gateway_name='zarinpal',
             merchant_id='test-merchant-id',
-            api_key='test-api-key',
             callback_url=(
                 'http://127.0.0.1:8000/'
                 'api/payments/transactions/callback/'
@@ -287,6 +286,43 @@ class VerifyPaymentServiceTests(TestCase):
         )
 
     @patch('payments.services.ZarinpalGateway.verify_payment')
+    def test_paid_amount_mismatch_keeps_order_unpaid_for_reconciliation(self, mock_verify):
+        self.order.total_amount = Decimal(55_000)
+        self.order.save(update_fields=['total_amount'])
+        mock_verify.return_value = {'success': True, 'ref_id': 'REF-MISMATCH'}
+
+        self.assertTrue(verify_payment(self.payment.reference_id)['success'])
+
+        self.order.refresh_from_db()
+        self.payment.refresh_from_db()
+        self.assertEqual(self.order.payment_status, 'unpaid')
+        self.assertEqual(self.payment.status, 'success')
+        self.assertTrue(self.payment.error_message)
+        self.assertEqual(Payment.objects.get(order=self.order).amount, 50_000)
+        self.assertFalse(OrderNotificationEvent.objects.filter(order=self.order).exists())
+
+    @patch('payments.services.ZarinpalGateway.verify_payment')
+    def test_temporary_gateway_error_is_retried_by_worker(self, gateway):
+        from payments.tasks import retry_payment_verifications
+
+        gateway.side_effect = [
+            {'success': False, 'retryable': True, 'error': 'Temporarily unavailable'},
+            {'success': True, 'ref_id': 'REF-ON-RETRY'},
+        ]
+        first = verify_payment(self.payment.reference_id)
+        self.assertTrue(first['retryable'])
+        self.payment.refresh_from_db()
+        self.assertGreater(self.payment.next_verification_at, timezone.now())
+        PaymentTransaction.objects.filter(pk=self.payment.pk).update(next_verification_at=timezone.now())
+
+        retry_payment_verifications()
+
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, 'success')
+        self.assertEqual(self.payment.verification_attempts, 2)
+        self.assertIsNone(self.payment.next_verification_at)
+
+    @patch('payments.services.ZarinpalGateway.verify_payment')
     def test_successful_payment_is_not_verified_twice(
         self,
         mock_verify,
@@ -309,6 +345,8 @@ class VerifyPaymentServiceTests(TestCase):
         self.assertTrue(second_result['success'])
         self.assertFalse(first_result['already_verified'])
         self.assertTrue(second_result['already_verified'])
+        self.assertEqual(Payment.objects.filter(order=self.order).count(), 1)
+        self.assertEqual(OrderNotificationEvent.objects.filter(order=self.order).count(), 1)
 
         mock_verify.assert_called_once_with(
             'AUTH-VERIFY-TEST',
@@ -332,7 +370,6 @@ class InitiatePaymentServiceTests(TestCase):
         PaymentGatewayConfig.objects.create(
             gateway_name='zarinpal',
             merchant_id='test-merchant-id',
-            api_key='test-api-key',
             callback_url=self.callback_url,
         )
 
@@ -517,7 +554,7 @@ class ZarinpalGatewayRequestTests(TestCase):
             api_url='https://example.com/api',
         )
 
-    @patch('payments.zarinpal_gateway.requests.post')
+    @patch('requests.sessions.Session.post')
     def test_request_timeout_is_retryable(self, mock_post):
         mock_post.side_effect = requests.Timeout(
             'Connection timed out'
@@ -534,7 +571,7 @@ class ZarinpalGatewayRequestTests(TestCase):
         self.assertFalse(result['success'])
         self.assertTrue(result['retryable'])
 
-    @patch('payments.zarinpal_gateway.requests.post')
+    @patch('requests.sessions.Session.post')
     def test_invalid_json_response_is_retryable(self, mock_post):
         mock_post.return_value.json.side_effect = ValueError(
             'Invalid JSON'
@@ -550,6 +587,7 @@ class ZarinpalGatewayRequestTests(TestCase):
 
         self.assertFalse(result['success'])
         self.assertTrue(result['retryable'])
+
 
 
 class PaymentReservationResolutionTests(TestCase):
