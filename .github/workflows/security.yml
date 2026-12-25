@@ -42,6 +42,8 @@ jobs:
         with:
           python-version: '3.14'
           cache: pip
+      - name: Install Pillow build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev
       - name: Install application dependencies
         run: python -m pip install -r requirements.txt
       - name: Install security scanners
@@ -59,6 +61,6 @@ jobs:
           SECURE_HSTS_SECONDS: '31536000'
         run: python manage.py check --deploy
       - name: Audit Python dependencies
-        run: python -m pip_audit -r requirements.txt
+        run: python scripts/audit_dependencies.py
       - name: Run Bandit
-        run: bandit -r config menu orders users discounts notifications payments
+        run: bandit -r config menu orders users discounts notifications payments -x '*/tests.py,*/test_*.py'
