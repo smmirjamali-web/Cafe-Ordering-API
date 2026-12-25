@@ -17,11 +17,14 @@ def gateway_session():
 class ZarinpalGateway:
     @staticmethod
     def configured_merchant_id(fallback=''):
+        if settings.ZARINPAL_SANDBOX:
+            return settings.ZARINPAL_SANDBOX_MERCHANT_ID
         return settings.ZARINPAL_MERCHANT_ID or fallback
 
     @staticmethod
     def payment_url(authority):
-        return f'https://www.zarinpal.com/pg/StartPay/{authority}'
+        host = 'sandbox.zarinpal.com' if settings.ZARINPAL_SANDBOX else 'www.zarinpal.com'
+        return f'https://{host}/pg/StartPay/{authority}'
 
     def __init__(self, merchant_id=None, api_url=None):
         self.merchant_id = merchant_id or self.configured_merchant_id()
