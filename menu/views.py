@@ -1,21 +1,21 @@
-from io import BytesIO
 import base64
+from io import BytesIO
 
 import qrcode
-
+from django.db.models import Count, Q
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.filters import SearchFilter, OrderingFilter
+from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 
 from .models import Category, MenuItem, Table
 from .serializers import (
     CategorySerializer,
-    MenuItemSerializer,
     MenuItemDetailSerializer,
+    MenuItemSerializer,
     TableSerializer,
 )
 
@@ -30,12 +30,12 @@ class CategoryViewSet(viewsets.ModelViewSet):
         کاربران عادی فقط دسته‌بندی‌های فعال را می‌بینند.
         Admin همه دسته‌بندی‌ها را می‌بیند.
         """
-        if self.request.user.is_staff:
-            return Category.objects.all().order_by('order')
-
-        return Category.objects.filter(
-            is_active=True
-        ).order_by('order')
+        queryset = super().get_queryset()
+        if not self.request.user.is_staff or self.action == 'active_categories':
+            queryset = queryset.filter(is_active=True)
+        return queryset.annotate(items_count=Count(
+            'items', filter=Q(items__is_active=True, items__is_available=True),
+        )).order_by('order', 'pk')
 
     def get_permissions(self):
         """
@@ -47,6 +47,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
 
         return [IsAdminUser()]
 
+    @extend_schema(responses=CategorySerializer(many=True))
     @action(
         detail=False,
         methods=['get']
@@ -57,6 +58,9 @@ class CategoryViewSet(viewsets.ModelViewSet):
         """
 
         categories = self.get_queryset()
+        page = self.paginate_queryset(categories)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
         serializer = self.get_serializer(
             categories,
@@ -108,13 +112,10 @@ class MenuItemViewSet(viewsets.ModelViewSet):
         Admin همه محصولات را می‌بیند.
         """
 
+        queryset = super().get_queryset().select_related('category')
         if self.request.user.is_staff:
-            return MenuItem.objects.all()
-
-        return MenuItem.objects.filter(
-            is_active=True,
-            is_available=True,
-        )
+            return queryset
+        return queryset.filter(is_active=True, is_available=True, category__is_active=True)
 
     def get_serializer_class(self):
         if self.action == 'retrieve':
