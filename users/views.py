@@ -132,7 +132,7 @@ class CustomUserViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             user = CustomUser.objects.select_for_update().get(pk=request.user.pk)
             if not user.check_password(serializer.validated_data["current_password"]):
-                raise ValidationError({"current_password": "رمز فعلی معتبر نیست."})
+                raise ValidationError({"current_password": "رمز فعلی معتبر نیست."})  # nosec B105 - validation text
             new_password = serializer.validated_data["new_password"]
             try:
                 validate_password(new_password, user)
