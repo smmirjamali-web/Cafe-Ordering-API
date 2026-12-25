@@ -1,5 +1,7 @@
 from rest_framework import serializers
+
 from .models import DiscountCode, DiscountCodeUsage
+
 
 class DiscountCodeSerializer(serializers.ModelSerializer):
     class Meta:
@@ -19,5 +21,12 @@ class DiscountCodeDetailSerializer(serializers.ModelSerializer):
 class DiscountCodeUsageSerializer(serializers.ModelSerializer):
     class Meta:
         model = DiscountCodeUsage
-        fields = ['id', 'discount_code', 'user', 'guest_phone', 'order_id', 
+        fields = ['id', 'discount_code', 'user', 'guest_phone', 'order_id',
                   'discount_amount', 'used_at']
+
+class DiscountCodeInputSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=50)
+
+
+class ValidateDiscountSerializer(DiscountCodeInputSerializer):
+    order_amount = serializers.IntegerField(min_value=0, max_value=9_999_999_999, default=0)

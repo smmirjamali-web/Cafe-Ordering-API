@@ -717,9 +717,9 @@ def resolve_unreferenced_payment_reservation(
 def _send_payment_notification(order_id):
     """ارسال اعلان پرداخت پس از ثبت تراکنش."""
 
-    from notifications.services import send_order_notification
+    from notifications.tasks import enqueue_legacy_order_notification
 
-    send_order_notification.delay(
+    enqueue_legacy_order_notification.delay(
         order_id,
         'payment_received',
     )

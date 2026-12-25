@@ -230,6 +230,23 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Tehran'
+CELERY_BEAT_SCHEDULE = {
+    'dispatch-order-notifications': {
+        'task': 'notifications.tasks.dispatch_order_notifications',
+        'schedule': 15.0,
+    },
+}
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {'application': {'format': '%(asctime)s %(levelname)s %(name)s %(message)s'}},
+    'handlers': {'application': {'class': 'logging.StreamHandler', 'formatter': 'application'}},
+    'loggers': {
+        name: {'handlers': ['application'], 'level': os.getenv('APP_LOG_LEVEL', 'INFO'), 'propagate': False}
+        for name in ('orders', 'payments', 'notifications', 'users')
+    },
+}
 
 # Email
 EMAIL_BACKEND = os.getenv(

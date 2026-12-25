@@ -53,6 +53,7 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
 
         return [IsAuthenticated()]
 
+    @extend_schema(responses=NotificationSerializer(many=True))
     @action(detail=False, methods=['get'])
     def unsent(self, request):
         """
@@ -62,14 +63,12 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
 
         notifications = self.get_queryset().filter(
             is_sent=False
-        ).order_by('created_at')
+        ).order_by('created_at', 'pk')
 
-        serializer = self.get_serializer(
-            notifications,
-            many=True
-        )
-
-        return Response(serializer.data)
+        page = self.paginate_queryset(notifications)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(notifications, many=True).data)
 
 
 @extend_schema(tags=['Management - Notifications'])
