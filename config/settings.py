@@ -265,7 +265,11 @@ EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 
 # Payment Gateway
 ZARINPAL_MERCHANT_ID = os.getenv('ZARINPAL_MERCHANT_ID', '')
-ZARINPAL_API_URL = 'https://api.zarinpal.com/pg/v4'
+ZARINPAL_SANDBOX = os.getenv('ZARINPAL_SANDBOX', 'False').lower() == 'true'
+ZARINPAL_SANDBOX_MERCHANT_ID = os.getenv('ZARINPAL_SANDBOX_MERCHANT_ID', '')
+ZARINPAL_API_URL = (
+    'https://sandbox.zarinpal.com/pg/v4' if ZARINPAL_SANDBOX else 'https://api.zarinpal.com/pg/v4'
+)
 
 # SMS Service
 KAVEH_NEGAR_API_KEY = os.getenv('KAVEH_NEGAR_API_KEY', '')

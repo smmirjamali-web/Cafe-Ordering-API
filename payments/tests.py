@@ -3,7 +3,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import requests
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -588,6 +588,29 @@ class ZarinpalGatewayRequestTests(TestCase):
         self.assertFalse(result['success'])
         self.assertTrue(result['retryable'])
 
+
+    @override_settings(
+        ZARINPAL_SANDBOX=True,
+        ZARINPAL_SANDBOX_MERCHANT_ID='123e4567-e89b-42d3-a456-426614174000',
+        ZARINPAL_MERCHANT_ID='production-merchant',
+        ZARINPAL_API_URL='https://sandbox.zarinpal.com/pg/v4',
+    )
+    @patch('requests.sessions.Session.post')
+    def test_sandbox_uses_test_merchant_and_checkout_host(self, mock_post):
+        mock_post.return_value.json.return_value = {'data': {'code': 100, 'authority': 'S-test'}}
+        gateway = ZarinpalGateway()
+
+        result = gateway.request_payment(85000, 1, '', '', 'http://localhost:8000/callback/')
+
+        self.assertEqual(mock_post.call_args.args[0], 'https://sandbox.zarinpal.com/pg/v4/payment/request.json')
+        self.assertEqual(mock_post.call_args.kwargs['json']['merchant_id'], gateway.configured_merchant_id())
+        self.assertNotEqual(gateway.merchant_id, 'production-merchant')
+        self.assertEqual(result['payment_url'], 'https://sandbox.zarinpal.com/pg/StartPay/S-test')
+        self.assertEqual(gateway.verify_url, 'https://sandbox.zarinpal.com/pg/v4/payment/verify.json')
+
+    @override_settings(ZARINPAL_SANDBOX=True, ZARINPAL_SANDBOX_MERCHANT_ID='', ZARINPAL_MERCHANT_ID='production')
+    def test_missing_sandbox_merchant_does_not_fall_back_to_production(self):
+        self.assertEqual(ZarinpalGateway.configured_merchant_id('stored-production'), '')
 
 
 class PaymentReservationResolutionTests(TestCase):
