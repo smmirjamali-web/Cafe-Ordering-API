@@ -1,12 +1,11 @@
 from django import forms
 from django.contrib import admin, messages
-from django.http import Http404
 from django.core.exceptions import PermissionDenied
-from django.http import HttpResponseRedirect
+from django.db.models import Q
+from django.http import Http404, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html
-from django.db.models import Q
 
 from .models import (
     PaymentGatewayConfig,
@@ -119,8 +118,8 @@ class PaymentTransactionAdmin(admin.ModelAdmin):
     )
     def needs_reconciliation(self, obj):
         return (
-            obj.status == 'pending'
-            and not obj.reference_id
+            (obj.status == 'pending' and (not obj.reference_id or obj.verification_attempts >= 5))
+            or (obj.status == 'success' and bool(obj.error_message))
         )
 
     @admin.display(description='آخرین خطا')

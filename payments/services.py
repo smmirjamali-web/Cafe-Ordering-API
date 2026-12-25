@@ -1,13 +1,15 @@
 import logging
 from datetime import timedelta
 
-from django.db import IntegrityError, transaction as db_transaction
+from django.db import IntegrityError
+from django.db import transaction as db_transaction
 from django.utils import timezone
 
-from .models import PaymentGatewayConfig, PaymentTransaction, PaymentReservationResolution
-from .zarinpal_gateway import ZarinpalGateway
-from orders.models import Order
+from notifications.models import OrderNotificationEvent
+from orders.models import Order, Payment
 
+from .models import PaymentGatewayConfig, PaymentReservationResolution, PaymentTransaction
+from .zarinpal_gateway import ZarinpalGateway
 
 logger = logging.getLogger(__name__)
 
@@ -15,11 +17,11 @@ logger = logging.getLogger(__name__)
 def initiate_payment(
     order_id,
     gateway_name,
-    callback_url,
+    callback_url=None,
     customer_email='',
     customer_phone='',
 ):
-    """شروع امن فرآیند پرداخت سفارش."""
+    """Reserve payment using the configured callback, including for legacy callers."""
 
     if gateway_name != 'zarinpal':
         return {
@@ -46,10 +48,11 @@ def initiate_payment(
                 id=order_id
             )
 
-            if order.payment_status == 'paid':
+            if order.payment_status != 'unpaid' or order.status == 'cancelled':
                 return {
                     'success': False,
-                    'error': 'این سفارش قبلاً پرداخت شده است.',
+                    'error_code': 'conflict',
+                    'error': 'وضعیت سفارش اجازه شروع پرداخت را نمی‌دهد.',
                 }
 
             if order.total_amount <= 0:
@@ -66,6 +69,9 @@ def initiate_payment(
                     'success': False,
                     'error': 'شماره تلفن مشتری مشخص نیست.',
                 }
+
+            if order.payment_transactions.filter(status='success').exists():
+                return {'success': False, 'error_code': 'conflict', 'error': 'این سفارش تراکنش موفق دارد.'}
 
             pending_payment = (
                 PaymentTransaction.objects
@@ -85,10 +91,7 @@ def initiate_payment(
                         'success': True,
                         'transaction_id': pending_payment.id,
                         'authority': pending_payment.reference_id,
-                        'payment_url': (
-                            'https://www.zarinpal.com/pg/StartPay/'
-                            f'{pending_payment.reference_id}'
-                        ),
+                        'payment_url': ZarinpalGateway.payment_url(pending_payment.reference_id),
                         'reused': True,
                     }
 
@@ -97,6 +100,7 @@ def initiate_payment(
                 return {
                     'success': False,
                     'retryable': True,
+                    'error_code': 'conflict',
                     'error': (
                         'نتیجه درخواست پرداخت قبلی هنوز مشخص نیست. '
                         'برای جلوگیری از پرداخت تکراری، درخواست جدید '
@@ -126,11 +130,12 @@ def initiate_payment(
         # ایجاد تراکنش معلق تکراری است.
         return {
             'success': False,
+            'error_code': 'conflict',
             'error': 'برای این سفارش یک پرداخت در حال انجام است.',
         }
 
     gateway = ZarinpalGateway(
-        merchant_id=gateway_config.merchant_id,
+        merchant_id=ZarinpalGateway.configured_merchant_id(gateway_config.merchant_id),
     )
 
     try:
@@ -141,7 +146,7 @@ def initiate_payment(
             order.id,
             customer_email,
             customer_phone,
-            callback_url,
+            gateway_config.callback_url,
         )
     except Exception:
         # ممکن است درگاه درخواست را ثبت کرده باشد اما پاسخ به برنامه
@@ -224,6 +229,8 @@ def initiate_payment(
                 .select_for_update()
                 .get(pk=payment_transaction.pk)
             )
+            if payment_transaction.status != 'pending':
+                return {'success': False, 'error_code': 'conflict', 'error': 'وضعیت رزرو پرداخت تغییر کرده است.'}
 
             payment_transaction.reference_id = authority
             payment_transaction.save(
@@ -324,6 +331,7 @@ def verify_payment(authority, amount=None):
             return {
                 'success': False,
                 'retryable': True,
+                'error_code': 'conflict',
                 'error': 'تأیید این پرداخت در حال انجام است.',
             }
 
@@ -337,7 +345,13 @@ def verify_payment(authority, amount=None):
             gateway_name=payment_transaction.gateway,
         ).first()
 
-        if gateway_config is None or not gateway_config.merchant_id:
+        merchant_id = ZarinpalGateway.configured_merchant_id(gateway_config.merchant_id if gateway_config else '')
+        if not merchant_id:
+            payment_transaction.verification_attempts += 1
+            payment_transaction.next_verification_at = (
+                now + verification_timeout if payment_transaction.verification_attempts < 5 else None
+            )
+            payment_transaction.save(update_fields=['verification_attempts', 'next_verification_at'])
             return {
                 'success': False,
                 'retryable': True,
@@ -347,14 +361,17 @@ def verify_payment(authority, amount=None):
         # مبلغ فقط از دیتابیس خوانده می‌شود.
         trusted_amount = payment_transaction.amount
         payment_transaction.verification_started_at = now
-        payment_transaction.save(
-            update_fields=['verification_started_at']
+        payment_transaction.verification_attempts += 1
+        payment_transaction.next_verification_at = (
+            now + verification_timeout if payment_transaction.verification_attempts < 5 else None
         )
+        payment_transaction.save(update_fields=[
+            'verification_started_at', 'verification_attempts', 'next_verification_at',
+        ])
 
         verification_started_at = payment_transaction.verification_started_at
         payment_transaction_id = payment_transaction.id
         payment_order_id = payment_transaction.order_id
-        merchant_id = gateway_config.merchant_id
 
     # مرحله دوم: تماس با درگاه بدون نگه‌داشتن قفل دیتابیس.
     try:
@@ -368,8 +385,8 @@ def verify_payment(authority, amount=None):
         # نتیجه تماس ممکن است نامشخص باشد؛ وضعیت پرداخت را قطعی
         # ناموفق نمی‌کنیم و جزئیات خطا را در لاگ نگه می‌داریم.
         logger.exception(
-            'Unexpected error while verifying payment authority %s.',
-            authority,
+            'Unexpected error while verifying payment %s.',
+            payment_transaction_id,
         )
         result = {
             'success': False,
@@ -453,10 +470,15 @@ def verify_payment(authority, amount=None):
             payment_transaction.verification_started_at = None
 
             if result.get('retryable', False):
+                if payment_transaction.next_verification_at is not None:
+                    payment_transaction.next_verification_at = timezone.now() + timedelta(
+                        seconds=30 * 2 ** (payment_transaction.verification_attempts - 1),
+                    )
                 payment_transaction.save(
                     update_fields=[
                         'error_message',
                         'verification_started_at',
+                        'next_verification_at',
                     ]
                 )
 
@@ -467,11 +489,13 @@ def verify_payment(authority, amount=None):
                 }
 
             payment_transaction.status = 'failed'
+            payment_transaction.next_verification_at = None
             payment_transaction.save(
                 update_fields=[
                     'status',
                     'error_message',
                     'verification_started_at',
+                    'next_verification_at',
                 ]
             )
 
@@ -481,43 +505,47 @@ def verify_payment(authority, amount=None):
                 'error': error_message,
             }
 
-        # ثبت نتیجه موفق درگاه.
         payment_transaction.status = 'success'
         payment_transaction.verified_at = timezone.now()
         payment_transaction.verification_started_at = None
-        payment_transaction.gateway_response = {
-            'ref_id': result['ref_id'],
-            'card_hash': result.get('card_hash', ''),
-        }
-
-        payment_transaction.save(
-            update_fields=[
-                'status',
-                'verified_at',
-                'verification_started_at',
-                'gateway_response',
-            ]
+        payment_transaction.next_verification_at = None
+        payment_transaction.gateway_response = {'ref_id': result['ref_id']}
+        matching_order = (
+            order.total_amount == payment_transaction.amount
+            and order.payment_status == 'unpaid'
+            and order.status != 'cancelled'
         )
-
-        if order.payment_status != 'paid':
+        if not matching_order:
+            payment_transaction.error_message = 'پرداخت ثبت شد و نیازمند تطبیق مالی است.'
+            logger.warning('Payment %s needs reconciliation for order %s', payment_transaction_id, order.pk)
+        else:
+            payment_transaction.error_message = ''
+        payment_transaction.save(update_fields=[
+            'status', 'verified_at', 'verification_started_at', 'next_verification_at',
+            'gateway_response', 'error_message',
+        ])
+        _, receipt_created = Payment.objects.get_or_create(
+            order=order,
+            defaults={
+                'amount': payment_transaction.amount,
+                'method': 'card',
+                'transaction_id': f'gateway:{payment_transaction.pk}',
+                'is_successful': True,
+            },
+        )
+        if matching_order and receipt_created:
             order.payment_status = 'paid'
-            order.save(
-                update_fields=[
-                    'payment_status',
-                    'updated_at',
-                ]
-            )
-
-            db_transaction.on_commit(
-                lambda order_id=order.id: (
-                    _send_payment_notification(order_id)
-                )
-            )
+            order.save(update_fields=['payment_status', 'updated_at'])
+            OrderNotificationEvent.objects.get_or_create(order=order, notification_type='payment_received')
+        elif matching_order:
+            payment_transaction.error_message = 'سفارش رسید قبلی دارد و پرداخت نیازمند تطبیق مالی است.'
+            payment_transaction.save(update_fields=['error_message'])
+            logger.warning('Payment %s has a pre-existing receipt for order %s', payment_transaction_id, order.pk)
 
         return {
             'success': True,
             'ref_id': result['ref_id'],
-            'order_id': order.id,
+            'order_id': order.pk,
             'already_verified': False,
         }
 
@@ -712,14 +740,3 @@ def resolve_unreferenced_payment_reservation(
             'order_id': order.id,
             'resolution_id': resolution.id,
         }
-
-
-def _send_payment_notification(order_id):
-    """ارسال اعلان پرداخت پس از ثبت تراکنش."""
-
-    from notifications.tasks import enqueue_legacy_order_notification
-
-    enqueue_legacy_order_notification.delay(
-        order_id,
-        'payment_received',
-    )

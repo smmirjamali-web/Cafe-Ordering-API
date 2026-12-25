@@ -15,8 +15,8 @@ This is a backend-only project (no frontend). The interface language is Persian 
   - Payment status: `unpaid`, `paid`, `refunded`
 - **Discount codes**: percentage or fixed amount, with validity dates and usage tracking
 - **Payments**: Zarinpal gateway integration with payment initiation, callback verification, protection against duplicate pending payments, and an audited admin action for resolving unreferenced payment reservations
-- **Notifications**: order SMS messages through Kavenegar, sent in the background with Celery and Redis
-- **Authentication**: JWT (SimpleJWT) plus session authentication, with custom permissions so users can only see their own orders
+- **Notifications**: order SMS through Kavenegar, persisted in a PostgreSQL outbox before Celery delivery
+- **Authentication**: JWT (SimpleJWT), Django sessions, and SMS verification for registering or changing a phone number
 - **API documentation**: Swagger UI generated with drf-spectacular
 - **Security**: API rate limiting, HTTPS and HSTS settings for production, secrets loaded from environment variables
 
@@ -83,6 +83,7 @@ DB_PORT=5432
 # Celery and Redis
 CELERY_BROKER_URL=redis://localhost:6379
 CELERY_RESULT_BACKEND=redis://localhost:6379
+CACHE_URL=redis://localhost:6379/1
 
 # Payment (Zarinpal)
 ZARINPAL_MERCHANT_ID=your-merchant-id
@@ -110,12 +111,13 @@ python manage.py createsuperuser
 python manage.py runserver
 ```
 
-### 5. Start the Celery worker (for SMS notifications)
+### 5. Start Celery worker and Beat
 
-Make sure Redis is running, then in a second terminal:
+Make sure Redis is running, then start the worker and a single Beat process in separate terminals:
 
 ```bash
 celery -A config worker -l info
+celery -A config beat -l info
 ```
 
 The API is available at `http://127.0.0.1:8000/`.
@@ -127,10 +129,10 @@ Interactive documentation: **`/swagger/`** (OpenAPI schema at `/api/schema/`).
 | Area | Base path | Notes |
 |---|---|---|
 | Auth | `/api/token/`, `/api/token/refresh/` | Obtain and refresh JWT tokens |
-| Menu | `/api/menu/categories/`, `/api/menu/items/`, `/api/menu/tables/` | Public read, admin write. `tables/<id>/generate_qr/` returns a QR code |
+| Menu | `/api/menu/categories/`, `/api/menu/items/`, `/api/menu/tables/` | Public menu read, admin writes and table management. `tables/<id>/generate_qr/` returns a QR code |
 | Orders | `/api/orders/orders/` | Anyone can create an order; users see their own orders. Extra actions: `my_orders`, `table_orders` (admin), `update_status` (admin), `apply_discount` |
 | Order payments | `/api/orders/payments/` | Read-only payment records |
-| Users | `/api/users/registered/`, `/api/users/guests/` | Includes `me`, `check_phone`, `create_or_get` |
+| Users | `/api/users/registered/`, `/api/users/guests/` | Includes `me`, `request_phone_verification`, `change_phone`, `change_password`, and guest `create_or_get` |
 | Discounts | `/api/discounts/codes/`, `/api/discounts/usage/` | `validate_code` to check a code; the rest is admin only |
 | Payments | `/api/payments/gateways/`, `/api/payments/transactions/` | `transactions/initiate/` starts a payment, `transactions/callback/` receives the gateway response |
 | Notifications | `/api/notifications/notifications/`, `/api/notifications/templates/` | Authenticated or admin access |
@@ -152,7 +154,18 @@ POST /api/orders/orders/
 }
 ```
 
-Logged-in users send the same body without the `guest_*` fields; the order is linked to their account.
+Logged-in users send the same body without the `guest_*` fields. An order accepts up to 100 lines and 100 units per line. Order-history and table-order actions use the standard paginated response envelope.
+
+### Testing payments with the official Zarinpal sandbox
+
+Use a separate local database for test transactions. Set `ZARINPAL_SANDBOX=True` and set `ZARINPAL_SANDBOX_MERCHANT_ID` to a test UUID. Configure the sandbox gateway's `callback_url` to the local payment callback. Request, checkout, and verification use the official sandbox host in this mode.
+
+### Registering and changing account credentials
+
+- Post `phone_number` to `/api/users/registered/request_phone_verification/`. For registration, call this endpoint while signed out. Submit `phone_number`, `verification_code`, and `password` to `/api/users/registered/` after receiving the SMS.
+- To change a phone number, request verification while signed in, then send the new number and code to `/api/users/registered/change_phone/`.
+- Post `current_password` and `new_password` to `/api/users/registered/change_password/`. A password change invalidates tokens issued with the previous password.
+- `check_phone` acknowledges well-formed requests without revealing account existence. Guest `create_or_get` acknowledges a valid request with the same response for new and existing records.
 
 ## Authentication and Permissions
 
@@ -171,30 +184,29 @@ Available at `/admin/` for managing menu items, orders, users, discount codes, n
 python manage.py test
 ```
 
-The test suite has about 48 tests covering payments (initiation, verification, duplicate handling, reservation resolution), discounts, orders, and production security settings. The `menu` and `notifications` apps do not have tests yet.
+The suite covers payment verification and receipts, discount concurrency, order rollback and admin entry points, phone verification and password changes, notification retries, and menu query counts. Run against PostgreSQL to exercise row locks.
 
 ## Continuous Integration
 
 A GitHub Actions workflow (`.github/workflows/security.yml`) runs on every push to `main` and every pull request:
 
 1. Start a PostgreSQL service
-2. Run the Django tests
-3. Run `manage.py check`, including `check --deploy` with production settings
+2. Run Ruff, then run the Django tests and publish branch coverage
+3. Check migration consistency and run `manage.py check` and `check --deploy`
 4. Audit dependencies with `pip-audit`
 5. Scan the code with Bandit
 
 ## Production Notes
 
 - When `DEBUG=False`, HTTPS redirection is enabled and HSTS defaults to one year. Set `SECURE_SSL_REDIRECT=False` only for a deliberate exception.
-- Configure your reverse proxy to terminate TLS and overwrite the `X-Forwarded-Proto` header. Do not trust it from arbitrary clients.
-- Enable HSTS only after HTTPS works reliably for every hostname.
+- When the reverse proxy terminates TLS and overwrites `X-Forwarded-Proto`, set `TRUST_PROXY_SSL_HEADER=True`. Enable `SECURE_HSTS_INCLUDE_SUBDOMAINS` and `SECURE_HSTS_PRELOAD` only where the domain and its subdomains meet those requirements.
+- Set `CACHE_URL` to a Redis instance shared by all API workers. If requests come through trusted proxies, configure `API_NUM_PROXIES` to match their count and have the edge sanitize `X-Forwarded-For`. Set the Kavenegar credentials and run Celery worker and Beat before enabling phone verification. Review notification events marked failed or uncertain in Django admin. An uncertain SMS delivery requires reconciliation before resending.
 - Static files are collected into `public/static` and media files are stored in `public/media`.
 - Set `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` for your frontend domain.
 - API throttling defaults to 60 requests per minute for anonymous users and 120 for authenticated users. Adjust with `API_ANON_THROTTLE_RATE` and `API_USER_THROTTLE_RATE`.
-- A passing CI workflow does not replace staging checks for TLS, secrets, backups, and rollback procedures on your hosting platform.
+- The migrations disable stored passwords with unrecognized hashes, rebuild missing receipts for historically successful paid orders, restore recorded discounts, and remove the unused gateway `api_key` column. Affected accounts require a password reset. Existing JWTs issued before the credential-revocation setting was enabled require signing in again. Configure `ZARINPAL_MERCHANT_ID` through the deployment secret store.
 
 ## Roadmap
 
-- Add tests for the `menu` and `notifications` apps
 - Add a Dockerfile and `docker-compose.yml`
 - Split development-only packages (mypy, type stubs) out of `requirements.txt`
