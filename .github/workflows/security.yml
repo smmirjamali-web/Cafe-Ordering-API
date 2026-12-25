@@ -38,8 +38,8 @@ jobs:
       CELERY_BROKER_URL: memory://
       CELERY_RESULT_BACKEND: cache+memory://
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.14'
           cache: pip
@@ -57,7 +57,7 @@ jobs:
           python -m coverage report --omit='*/migrations/*,*/tests.py,*/test_*.py'
           python -m coverage xml --omit='*/migrations/*,*/tests.py,*/test_*.py'
       - name: Upload coverage report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: python-coverage
           path: coverage.xml
