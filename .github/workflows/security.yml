@@ -34,6 +34,7 @@ jobs:
       DB_PASSWORD: test-password
       DB_HOST: 127.0.0.1
       DB_PORT: '5432'
+      CACHE_URL: ''
       CELERY_BROKER_URL: memory://
       CELERY_RESULT_BACKEND: cache+memory://
     steps:
@@ -44,10 +45,22 @@ jobs:
           cache: pip
       - name: Install application dependencies
         run: python -m pip install -r requirements.txt
-      - name: Install security scanners
-        run: python -m pip install pip-audit bandit
-      - name: Run Django tests
-        run: python manage.py test
+      - name: Install development checks
+        run: python -m pip install pip-audit bandit ruff==0.17.8 coverage==7.18.0
+      - name: Lint Python
+        run: ruff check config menu orders users discounts notifications payments
+      - name: Run Django tests with branch coverage
+        run: |
+          python -m coverage run --branch --source=config,menu,orders,users,discounts,notifications,payments manage.py test
+          python -m coverage report --omit='*/migrations/*,*/tests.py,*/test_*.py'
+          python -m coverage xml --omit='*/migrations/*,*/tests.py,*/test_*.py'
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage
+          path: coverage.xml
+      - name: Check migrations
+        run: python manage.py makemigrations --check --dry-run
       - name: Check Django configuration
         run: python manage.py check
       - name: Test production security settings
@@ -57,7 +70,9 @@ jobs:
           DEBUG: 'False'
           SECURE_SSL_REDIRECT: 'True'
           SECURE_HSTS_SECONDS: '31536000'
-        run: python manage.py check --deploy
+          SECURE_HSTS_INCLUDE_SUBDOMAINS: 'True'
+          SECURE_HSTS_PRELOAD: 'True'
+        run: python manage.py check --deploy --fail-level WARNING
       - name: Audit Python dependencies
         run: python -m pip_audit -r requirements.txt
       - name: Run Bandit

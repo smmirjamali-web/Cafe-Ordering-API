@@ -6,6 +6,7 @@ import sys
 from django.conf import settings
 from django.test import SimpleTestCase
 
+
 class ProductionSecuritySettingsTests(SimpleTestCase):
     """Production defaults must enable HTTPS enforcement and HSTS."""
 
