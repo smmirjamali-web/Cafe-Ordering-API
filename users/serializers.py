@@ -22,7 +22,7 @@ class CustomUserDetailSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         if "password" in self.initial_data:
             raise serializers.ValidationError(
-                {"password": "از مسیر اختصاصی تغییر رمز استفاده کنید."}
+                {"password": "از مسیر اختصاصی تغییر رمز استفاده کنید."}  # nosec B105 - validation text
             )
         if "phone_number" in self.initial_data:
             raise serializers.ValidationError(
