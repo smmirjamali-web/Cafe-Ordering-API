@@ -59,8 +59,10 @@ venv\Scripts\activate         # Windows
 
 ### 2. Install dependencies
 
+Install a C compiler and the Python, JPEG, and zlib development headers for your platform. The pinned Pillow dependency is built from source.
+
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 3. Configure environment variables
@@ -81,16 +83,16 @@ DB_HOST=localhost
 DB_PORT=5432
 
 # Celery and Redis
-CELERY_BROKER_URL=redis://localhost:6379
-CELERY_RESULT_BACKEND=redis://localhost:6379
-CACHE_URL=redis://localhost:6379/1
+CELERY_BROKER_URL=redis://127.0.0.1:6379/1
+CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/2
+CACHE_URL=redis://127.0.0.1:6379/0
 
 # Payment (Zarinpal)
 ZARINPAL_MERCHANT_ID=your-merchant-id
 
-# SMS (Kavenegar)
-KAVEH_NEGAR_API_KEY=your-api-key
-KAVEH_NEGAR_SENDER=your-sender-number
+# SMS (Kavenegar, optional for local order and payment testing)
+KAVEH_NEGAR_API_KEY=
+KAVEH_NEGAR_SENDER=
 
 # Email (optional)
 EMAIL_HOST_USER=
@@ -113,12 +115,14 @@ python manage.py runserver
 
 ### 5. Start Celery worker and Beat
 
-Make sure Redis is running, then start the worker and a single Beat process in separate terminals:
+Start Redis and check that `redis-cli ping` returns `PONG`. Run each Celery command in its own terminal with the virtual environment active.
 
 ```bash
-celery -A config worker -l info
-celery -A config beat -l info
+python -m celery -A config worker -l info
+python -m celery -A config beat -l info
 ```
+
+Run `python -m celery -A config inspect ping` to check that the worker replies. Beat schedules order notifications and retries for payment verification. Check the worker logs to confirm it receives and runs those tasks.
 
 The API is available at `http://127.0.0.1:8000/`.
 
@@ -158,7 +162,22 @@ Logged-in users send the same body without the `guest_*` fields. An order accept
 
 ### Testing payments with the official Zarinpal sandbox
 
-Use a separate local database for test transactions. Set `ZARINPAL_SANDBOX=True` and set `ZARINPAL_SANDBOX_MERCHANT_ID` to a test UUID. Configure the sandbox gateway's `callback_url` to the local payment callback. Request, checkout, and verification use the official sandbox host in this mode.
+Use a separate local PostgreSQL database for sandbox orders and receipts. Add the following settings and restart Django, the Celery worker, and Beat.
+
+```env
+ZARINPAL_SANDBOX=True
+ZARINPAL_SANDBOX_MERCHANT_ID=00000000-0000-4000-8000-000000000001
+KAVEH_NEGAR_API_KEY=
+KAVEH_NEGAR_SENDER=
+```
+
+In Django admin, create an active `zarinpal` payment gateway with the test UUID and set its callback URL to `http://127.0.0.1:8000/api/payments/transactions/callback/`. Use the port on which Django is running. Payment initiation, checkout, and verification use `sandbox.zarinpal.com` in sandbox mode.
+
+1. Use an existing local test account and obtain a JWT from `POST /api/token/`. Create an order with an available menu item via `POST /api/orders/orders/`. Use the token for order, payment initiation, and receipt requests. This test can run with Kavenegar disabled.
+2. Start payment with `POST /api/payments/transactions/initiate/`. Send the order ID and gateway name, for example `{"order_id": 1, "gateway": "zarinpal"}`. Open the returned `payment_url` and choose **Cancel**. The sandbox returns `Status=NOK`. The transaction becomes `failed`, the order stays `unpaid`, and no receipt is created.
+3. Start a new payment for the same order. To test a rejected verification separately, leave the checkout unpaid and call the local callback with the new `Authority` and `Status=OK`. Django verifies the payment with the official sandbox and returns HTTP `400` when verification is rejected. The order stays `unpaid` and has no receipt.
+4. Start payment again for the same order and choose **Pay**. The sandbox returns `Status=OK`. After verification, the order becomes `paid` and the authenticated account can read the single receipt at `/api/orders/payments/`. Check that its amount matches the order total.
+5. Replay the successful callback. The API returns the same reference ID with `already_verified=true` and the receipt count stays at one. Replaying a failed attempt's callback leaves the successful payment intact. Starting another payment for the paid order returns HTTP `409`.
 
 ### Registering and changing account credentials
 
@@ -188,7 +207,7 @@ The suite covers payment verification and receipts, discount concurrency, order 
 
 ## Continuous Integration
 
-A GitHub Actions workflow (`.github/workflows/security.yml`) runs on every push to `main` and every pull request:
+A GitHub Actions workflow (`.github/workflows/security.yml`) runs on pushes to `main` or `master` and on pull requests. The checkout, Python setup, and coverage upload actions use Node.js 24.
 
 1. Start a PostgreSQL service
 2. Run Ruff, then run the Django tests and publish branch coverage
