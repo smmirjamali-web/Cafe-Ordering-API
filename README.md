@@ -215,6 +215,87 @@ A GitHub Actions workflow (`.github/workflows/security.yml`) runs on pushes to `
 4. Audit dependencies with `pip-audit`
 5. Scan the code with Bandit
 
+## Local Staging
+
+This setup runs Django with `DEBUG=False` behind Gunicorn and Nginx. Use dedicated PostgreSQL and Redis instances for staging and bind the services to loopback. The example uses PostgreSQL on `55440`, Redis on `56400`, Gunicorn on `58082`, and Nginx on `58080` (HTTP) and `58443` (HTTPS).
+
+### Configure and start the services
+
+1. Start PostgreSQL and create a database named `cafe_staging` owned by a dedicated login role, `cafe_stage`. Start Redis and confirm `redis-cli -p 56400 ping` returns `PONG`.
+2. Install the project dependencies in a virtual environment as described in [Getting Started](#getting-started). Install Gunicorn in that environment with `python -m pip install gunicorn==27.0.1` and install Nginx through your system package manager.
+3. Create a private `.env.staging` from the example below. Set a generated Django secret (for example, with `openssl rand -hex 48`) and the password for the staging database role.
+
+```env
+PYTHON_DOTENV_DISABLED=1
+SECRET_KEY='replace-with-a-generated-staging-secret'
+DEBUG=False
+ALLOWED_HOSTS=127.0.0.1
+CSRF_TRUSTED_ORIGINS=https://127.0.0.1:58443
+DB_NAME=cafe_staging
+DB_USER=cafe_stage
+DB_PASSWORD='replace-with-the-staging-database-password'
+DB_HOST=127.0.0.1
+DB_PORT=55440
+CACHE_URL=redis://127.0.0.1:56400/0
+CELERY_BROKER_URL=redis://127.0.0.1:56400/1
+CELERY_RESULT_BACKEND=redis://127.0.0.1:56400/2
+API_NUM_PROXIES=1
+TRUST_PROXY_SSL_HEADER=True
+SECURE_SSL_REDIRECT=True
+SECURE_HSTS_SECONDS=31536000
+SECURE_HSTS_INCLUDE_SUBDOMAINS=False
+SECURE_HSTS_PRELOAD=False
+ZARINPAL_SANDBOX=True
+ZARINPAL_SANDBOX_MERCHANT_ID=00000000-0000-4000-8000-000000000001
+ZARINPAL_MERCHANT_ID=
+KAVEH_NEGAR_API_KEY=
+KAVEH_NEGAR_SENDER=
+```
+
+4. Load the settings from the project root in each terminal, then apply migrations and collect static files once. Run Gunicorn, the Celery worker, and a single Beat process in separate terminals.
+
+```bash
+chmod 600 .env.staging
+set -a
+source .env.staging
+set +a
+
+python manage.py migrate --noinput
+python manage.py collectstatic --noinput
+
+python -m gunicorn config.wsgi:application --bind 127.0.0.1:58082 --workers 2
+python -m celery -A config worker --loglevel=INFO
+python -m celery -A config beat --loglevel=INFO
+```
+
+5. Configure Nginx to redirect `127.0.0.1:58080` to `https://127.0.0.1:58443`. On the HTTPS listener, serve `/static/` and `/media/` from the staging static and media directories and proxy application requests to `http://127.0.0.1:58082`. Preserve `Host`, set `X-Forwarded-Proto` to `https`, and overwrite `X-Forwarded-For` with the client address. Use a staging TLS certificate with `127.0.0.1` as an IP subject alternative name. For a self-signed local certificate, verify HTTPS with `curl --cacert <certificate-file>`.
+
+### Verify the deployment
+
+With `.env.staging` loaded, run the Django checks and confirm that the Celery worker responds.
+
+```bash
+python manage.py check
+python manage.py migrate --check
+python manage.py makemigrations --check --dry-run
+python manage.py test config.tests.ProductionSecuritySettingsTests
+python manage.py check --deploy --fail-level WARNING
+python -m celery -A config inspect ping
+```
+
+The local run passed the migration checks and both production security tests. HTTPS redirection, the HSTS header, the admin's secure CSRF cookie, static file delivery, and Celery Worker and Beat were verified. The strict deployment check reported `security.W005` and `security.W021` because HSTS subdomain coverage and preload were disabled for loopback staging. The same check passed with the CI HSTS settings enabled for a separate rehearsal.
+
+### Zarinpal sandbox results on staging
+
+Follow the [sandbox payment procedure](#testing-payments-with-the-official-zarinpal-sandbox) with `https://127.0.0.1:58443/api/payments/transactions/callback/` as the gateway callback URL. The staging run used an existing test account and left Kavenegar and live payments disabled.
+
+| Scenario | Observed result | Receipts |
+|---|---|---:|
+| Successful checkout and two callback replays | The HTTPS callback set the order to `paid`. Both replays returned the same reference ID with `already_verified=true`. | 1 |
+| Cancellation on a fresh order | The sandbox redirected with `Status=NOK`. The attempt became `failed` and the order remained `unpaid`. | 0 |
+| Verification of a new attempt on the same order without completing checkout | The official sandbox rejected verification. The local callback returned HTTP `400` and the order remained `unpaid`. | 0 |
+| Successful retry on the same order | The sandbox confirmed the 50,000 Toman payment. The order became `paid` and its receipt was available from the API. Successful callback replays and a late cancellation callback left the receipt count at one. A new payment request returned HTTP `409`. | 1 |
+
 ## Production Notes
 
 - When `DEBUG=False`, HTTPS redirection is enabled and HSTS defaults to one year. Set `SECURE_SSL_REDIRECT=False` only for a deliberate exception.
