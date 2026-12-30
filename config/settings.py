@@ -17,6 +17,8 @@ ALLOWED_HOSTS = [
     for host in os.getenv('ALLOWED_HOSTS', '').split(',')
     if host.strip()
 ]
+CAFE_DOMAIN_ROUTING = os.getenv('CAFE_DOMAIN_ROUTING', 'False').lower() == 'true'
+CAFE_PLATFORM_HOSTS = {host.strip().lower() for host in os.getenv('CAFE_PLATFORM_HOSTS', '').split(',') if host.strip()}
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',')
@@ -35,6 +37,7 @@ INSTALLED_APPS = [
     'django_filters',
     'drf_spectacular',
 
+    'cafes',
     'menu',
     'orders',
     'users',
@@ -45,6 +48,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'config.health.RequestLogMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -52,6 +56,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'cafes.domains.CafeDomainMiddleware',
 ]
 
 # Basic Security Settings
@@ -248,7 +253,7 @@ LOGGING = {
     'handlers': {'application': {'class': 'logging.StreamHandler', 'formatter': 'application'}},
     'loggers': {
         name: {'handlers': ['application'], 'level': os.getenv('APP_LOG_LEVEL', 'INFO'), 'propagate': False}
-        for name in ('orders', 'payments', 'notifications', 'users')
+        for name in ('orders', 'payments', 'notifications', 'users', 'config.health')
     },
 }
 
@@ -270,6 +275,8 @@ ZARINPAL_SANDBOX_MERCHANT_ID = os.getenv('ZARINPAL_SANDBOX_MERCHANT_ID', '')
 ZARINPAL_API_URL = (
     'https://sandbox.zarinpal.com/pg/v4' if ZARINPAL_SANDBOX else 'https://api.zarinpal.com/pg/v4'
 )
+SUBSCRIPTION_ZARINPAL_SANDBOX_MERCHANT_ID = os.getenv('SUBSCRIPTION_ZARINPAL_SANDBOX_MERCHANT_ID', '').strip()
+SUBSCRIPTION_ZARINPAL_CALLBACK_ORIGIN = os.getenv('SUBSCRIPTION_ZARINPAL_CALLBACK_ORIGIN', '').strip()
 
 # SMS Service
 KAVEH_NEGAR_API_KEY = os.getenv('KAVEH_NEGAR_API_KEY', '')

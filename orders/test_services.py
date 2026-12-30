@@ -7,6 +7,7 @@ from django.db import close_old_connections, connection
 from django.test import TransactionTestCase
 from rest_framework.exceptions import ValidationError
 
+from cafes.models import LEGACY_CAFE_ID, Cafe
 from discounts.models import DiscountCode, DiscountCodeUsage
 from menu.models import Category, MenuItem
 from payments.models import PaymentGatewayConfig
@@ -21,7 +22,10 @@ from .services import apply_order_discount
 class DiscountConcurrencyTests(TransactionTestCase):
     def setUp(self):
         user = CustomUser.objects.create_user(phone_number="09127700001")
-        category = Category.objects.create(slug="coffee", name="Coffee")
+        cafe, _ = Cafe.objects.get_or_create(
+            pk=LEGACY_CAFE_ID, defaults={"slug": "shahin", "name": "Shahin Café"},
+        )
+        category = Category.objects.create(cafe=cafe, slug="coffee", name="Coffee")
         menu_item = MenuItem.objects.create(category=category, name="Filter", price=1000)
         self.order = Order.objects.create(user=user, total_amount=1000)
         OrderItem.objects.create(order=self.order, menu_item=menu_item, price=1000)

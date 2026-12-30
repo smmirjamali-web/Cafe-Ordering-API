@@ -4,6 +4,8 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
+from cafes.entitlements import require_feature
+from cafes.models import LEGACY_CAFE_ID, CafeMembership
 from discounts.models import DiscountCode, DiscountCodeUsage
 from menu.models import MenuItem, Table
 from notifications.models import OrderNotificationEvent
@@ -30,12 +32,13 @@ STATUS_NOTIFICATIONS = {
 }
 
 
-def prepare_order_items(item_data):
+def prepare_order_items(item_data, *, cafe_id=LEGACY_CAFE_ID):
     item_ids = {item["menu_item_id"] for item in item_data}
     menu_items = MenuItem.objects.filter(
         is_active=True,
         is_available=True,
         category__is_active=True,
+        category__cafe_id=cafe_id,
     ).in_bulk(item_ids)
     missing = sorted(item_ids - menu_items.keys())
     if missing:
@@ -57,23 +60,26 @@ def prepare_order_items(item_data):
 
 
 @transaction.atomic
-def create_order(data, user):
-    items, total = prepare_order_items(data["items"])
+def create_order(data, user, *, cafe_id=LEGACY_CAFE_ID):
+    require_feature(cafe_id, "allows_ordering")
+    items, total = prepare_order_items(data["items"], cafe_id=cafe_id)
 
     table = None
     if data.get("table_id") is not None:
-        table = Table.objects.filter(pk=data["table_id"], is_active=True).first()
+        table = Table.objects.filter(pk=data["table_id"], cafe_id=cafe_id, is_active=True).first()
         if table is None:
             raise ValidationError({"table_id": "میز وجود ندارد یا غیرفعال است."})
 
     guest = None
     if not user.is_authenticated:
         guest, _ = GuestCustomer.objects.get_or_create(
+            cafe_id=cafe_id,
             phone_number=data["guest_phone"],
             defaults={"name": data.get("guest_name") or "میهمان"},
         )
 
     order = Order.objects.create(
+        cafe_id=cafe_id,
         table=table,
         user=user if user.is_authenticated else None,
         guest_customer=guest,
@@ -89,10 +95,20 @@ def create_order(data, user):
 
 
 @transaction.atomic
-def apply_order_discount(order_id, code, *, actor=None):
-    order = Order.objects.select_for_update().filter(pk=order_id).first()
-    if order is None or (actor is not None and not actor.is_staff and order.user_id != actor.pk):
+def apply_order_discount(order_id, code, *, actor=None, cafe_id=LEGACY_CAFE_ID):
+    order = Order.objects.select_for_update().filter(pk=order_id, cafe_id=cafe_id).first()
+    if order is None:
         raise NotFound()
+    if actor is not None and order.user_id != actor.pk:
+        can_manage = (
+            actor.is_superuser
+            or (cafe_id == LEGACY_CAFE_ID and actor.is_staff)
+            or CafeMembership.objects.filter(
+                cafe_id=cafe_id, user=actor, role__in=(CafeMembership.Role.OWNER, CafeMembership.Role.MANAGER),
+            ).exists()
+        )
+        if not can_manage:
+            raise NotFound()
     if order.payment_status != "unpaid" or order.status == "cancelled":
         raise ValidationError({"code": "وضعیت سفارش اجازه اعمال تخفیف نمی‌دهد."})
     if order.payment_transactions.filter(status="pending").exists():
@@ -105,7 +121,7 @@ def apply_order_discount(order_id, code, *, actor=None):
     ):
         raise ValidationError({"code": "برای این سفارش قبلاً تخفیف ثبت شده است."})
 
-    discount = DiscountCode.objects.select_for_update().filter(code=code).first()
+    discount = DiscountCode.objects.select_for_update().filter(cafe_id=cafe_id, code=code).first()
     if discount is None:
         raise ValidationError({"code": "کد تخفیف معتبر نیست."})
     valid, message = discount.is_valid()
@@ -146,8 +162,8 @@ def apply_order_discount(order_id, code, *, actor=None):
 
 
 @transaction.atomic
-def change_order_status(order_id, new_status):
-    order = Order.objects.select_for_update().filter(pk=order_id).first()
+def change_order_status(order_id, new_status, *, cafe_id=LEGACY_CAFE_ID):
+    order = Order.objects.select_for_update().filter(pk=order_id, cafe_id=cafe_id).first()
     if order is None:
         raise NotFound()
     previous_status = order.status

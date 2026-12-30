@@ -3,9 +3,10 @@ from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException
-from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from cafes.access import CafeContext, CanManageCafe, CanOperateCafe
 from discounts.serializers import DiscountCodeInputSerializer
 from users.permissions import IsOrderOwnerOrStaff
 
@@ -23,7 +24,7 @@ from .services import ACTIVE_STATUSES, apply_order_discount, change_order_status
 
 
 @extend_schema(tags=["Orders"])
-class OrderViewSet(viewsets.ModelViewSet):
+class OrderViewSet(CafeContext, viewsets.ModelViewSet):
     queryset = (
         Order.objects.select_related("user", "guest_customer", "table")
         .prefetch_related("items__menu_item")
@@ -39,9 +40,9 @@ class OrderViewSet(viewsets.ModelViewSet):
         return OrderSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = super().get_queryset().filter(cafe_id=self.cafe_id)
         user = self.request.user
-        if user.is_staff:
+        if self.can_operate_cafe:
             return queryset
         if user.is_authenticated:
             return queryset.filter(user=user)
@@ -50,12 +51,14 @@ class OrderViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == "create":
             return [AllowAny()]
-        if self.action in {"update_status", "table_orders", "update", "partial_update", "destroy"}:
-            return [IsAdminUser()]
+        if self.action in {"update_status", "table_orders"}:
+            return [CanOperateCafe()]
+        if self.action in {"update", "partial_update", "destroy"}:
+            return [CanManageCafe()]
         return [IsAuthenticated(), IsOrderOwnerOrStaff()]
 
     def _order_detail(self, order_id):
-        order = self.queryset.get(pk=order_id)
+        order = self.queryset.get(pk=order_id, cafe_id=self.cafe_id)
         serializer = (
             OrderDetailSerializer
             if self.request.user.is_authenticated
@@ -82,7 +85,7 @@ class OrderViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        order = create_order(serializer.validated_data, request.user)
+        order = create_order(serializer.validated_data, request.user, cafe_id=self.cafe_id)
         return Response(self._order_detail(order.pk), status=status.HTTP_201_CREATED)
 
     def perform_destroy(self, instance):
@@ -95,28 +98,29 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     @extend_schema(request=DiscountCodeInputSerializer, responses=OrderDetailSerializer)
     @action(detail=True, methods=["post"])
-    def apply_discount(self, request, pk=None):
+    def apply_discount(self, request, pk=None, **kwargs):
         serializer = DiscountCodeInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         order = apply_order_discount(
             self.get_object().pk,
             serializer.validated_data["code"],
             actor=request.user,
+            cafe_id=self.cafe_id,
         )
         return Response(self._order_detail(order.pk))
 
     @extend_schema(request=OrderStatusSerializer)
     @action(detail=True, methods=["patch"])
-    def update_status(self, request, pk=None):
+    def update_status(self, request, pk=None, **kwargs):
         serializer = OrderStatusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         new_status = serializer.validated_data["status"]
-        old_status = change_order_status(self.get_object().pk, new_status)
+        old_status = change_order_status(self.get_object().pk, new_status, cafe_id=self.cafe_id)
         return Response({"old_status": old_status, "new_status": new_status})
 
     @extend_schema(parameters=[TableOrdersSerializer], responses=OrderSerializer(many=True))
     @action(detail=False, methods=["get"])
-    def table_orders(self, request):
+    def table_orders(self, request, **kwargs):
         serializer = TableOrdersSerializer(data=request.query_params)
         serializer.is_valid(raise_exception=True)
         orders = self.get_queryset().filter(
@@ -127,19 +131,19 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     @extend_schema(responses=OrderSerializer(many=True))
     @action(detail=False, methods=["get"])
-    def my_orders(self, request):
+    def my_orders(self, request, **kwargs):
         return self._order_list(self.get_queryset().filter(user=request.user))
 
 
 @extend_schema(tags=["Management - Payments"])
-class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
+class PaymentViewSet(CafeContext, viewsets.ReadOnlyModelViewSet):
     queryset = Payment.objects.select_related("order").all()
     serializer_class = PaymentSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        if self.request.user.is_staff:
+        queryset = super().get_queryset().filter(order__cafe_id=self.cafe_id)
+        if self.can_manage_cafe:
             return queryset
         if self.request.user.is_authenticated:
             return queryset.filter(order__user=self.request.user)

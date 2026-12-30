@@ -3,6 +3,11 @@ from django.contrib import admin, messages
 from django.forms.models import BaseInlineFormSet
 from rest_framework.exceptions import NotFound, ValidationError
 
+from cafes.admin import LegacyCafeAdmin
+from cafes.models import LEGACY_CAFE_ID
+from menu.models import MenuItem, Table
+from users.models import GuestCustomer
+
 from .models import Order, OrderItem, Payment
 from .services import change_order_status, prepare_order_items
 
@@ -57,6 +62,11 @@ class OrderItemInline(admin.TabularInline):
     extra = 1
     max_num = 100
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'menu_item':
+            kwargs['queryset'] = MenuItem.objects.filter(category__cafe_id=LEGACY_CAFE_ID)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
     def get_readonly_fields(self, request, obj=None):
         return self.fields if obj else ("price",)
 
@@ -68,7 +78,7 @@ class OrderItemInline(admin.TabularInline):
 
 
 @admin.register(Order)
-class OrderAdmin(admin.ModelAdmin):
+class OrderAdmin(LegacyCafeAdmin):
     form = OrderAdminForm
     list_display = ["id", "table", "status", "payment_status", "total_amount", "created_at"]
     list_filter = ["status", "payment_status", "created_at"]
@@ -101,6 +111,13 @@ class OrderAdmin(admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         return [*self.readonly_fields, "user", "guest_customer"] if obj else self.readonly_fields
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'table':
+            kwargs['queryset'] = Table.objects.filter(cafe_id=LEGACY_CAFE_ID)
+        if db_field.name == 'guest_customer':
+            kwargs['queryset'] = GuestCustomer.objects.filter(cafe_id=LEGACY_CAFE_ID)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
     def save_model(self, request, obj, form, change):
         if not change:
@@ -151,7 +168,8 @@ class OrderAdmin(admin.ModelAdmin):
 
 
 @admin.register(OrderItem)
-class OrderItemAdmin(admin.ModelAdmin):
+class OrderItemAdmin(LegacyCafeAdmin):
+    cafe_lookup = 'order__cafe_id'
     list_display = ["order", "menu_item", "quantity", "price"]
     list_filter = ["order__created_at"]
     search_fields = ["order__id", "menu_item__name"]
@@ -167,7 +185,8 @@ class OrderItemAdmin(admin.ModelAdmin):
 
 
 @admin.register(Payment)
-class PaymentAdmin(admin.ModelAdmin):
+class PaymentAdmin(LegacyCafeAdmin):
+    cafe_lookup = 'order__cafe_id'
     list_display = ["id", "order", "amount", "method", "is_successful", "created_at"]
     list_filter = ["method", "is_successful", "created_at"]
     search_fields = ["order__id", "transaction_id"]

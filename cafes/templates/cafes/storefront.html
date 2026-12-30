@@ -1,0 +1,81 @@
+{% extends "cafes/panel/base.html" %}
+{% load static %}
+{% block title %}{{ cafe.name }} | منو{% endblock %}
+{% block scripts %}
+<link rel="stylesheet" href="{% static 'cafes/storefront/storefront.css' %}">
+<script type="module" src="{% static 'cafes/storefront/storefront.js' %}"></script>
+{% endblock %}
+{% block body %}
+<main class="storefront" data-cafe="{{ cafe.pk }}" data-primary="{{ cafe.primary_color }}"
+      data-accent="{{ cafe.accent_color }}" data-background="{{ cafe.background_color }}"
+      data-font="{{ cafe.font }}"{% if table %} data-table="{{ table.pk }}"{% endif %}>
+  <header class="storefront-header">
+    <div class="storefront-brand">
+      {% if cafe.logo %}<img src="{{ cafe.logo.url }}" alt="" width="72" height="72">{% endif %}
+      <div><h1>{{ cafe.name }}</h1>{% if table %}<p>میز {{ table.table_number }}</p>{% endif %}</div>
+    </div>
+    {% if cafe.address or cafe.contact_phone or cafe.contact_email %}
+      <address>
+        {% if cafe.address %}<p>{{ cafe.address }}</p>{% endif %}
+        {% if cafe.contact_phone %}<a dir="ltr" href="tel:{{ cafe.contact_phone }}">{{ cafe.contact_phone }}</a>{% endif %}
+        {% if cafe.contact_email %}<a dir="ltr" href="mailto:{{ cafe.contact_email }}">{{ cafe.contact_email }}</a>{% endif %}
+      </address>
+    {% endif %}
+  </header>
+  <nav class="storefront-categories" aria-label="دسته‌بندی منو">
+    <a href="."{% if not selected %} aria-current="page"{% endif %}>همهٔ منو</a>
+    {% for category in categories %}
+    <a href="?category={{ category.slug|urlencode }}"{% if selected == category.slug %} aria-current="page"{% endif %}>{{ category.p_name|default:category.name }}</a>
+    {% endfor %}
+  </nav>
+  <div class="storefront-layout{% if not allows_ordering %} menu-only{% endif %}">
+    <section aria-labelledby="menu-title">
+      <h2 id="menu-title">منو</h2>
+      <div class="storefront-menu">
+      {% for item in menu %}
+        <article class="menu-card">
+          {% if item.image %}<img src="{{ item.image.url }}" alt="" loading="lazy">{% endif %}
+          <div class="menu-card-content">
+            <h3>{{ item.p_name|default:item.name }}</h3>
+            {% if item.p_description or item.description %}
+              <p>{{ item.p_description|default:item.description }}</p>
+            {% endif %}
+            <strong data-menu-price="{{ item.price|floatformat:'0u' }}">{{ item.price|floatformat:"0g" }} تومان</strong>
+            {% if allows_ordering %}
+              <button class="button button-secondary" type="button" data-item="{{ item.pk }}"
+                      data-name="{{ item.p_name|default:item.name }}">
+                افزودن به سفارش
+              </button>
+            {% endif %}
+          </div>
+        </article>
+      {% empty %}<p class="muted">آیتمی در این بخش موجود نیست.</p>{% endfor %}
+      </div>
+      {% if menu.has_other_pages %}
+      <nav class="storefront-pagination" aria-label="صفحات منو">
+        {% if menu.has_previous %}<a href="?category={{ selected|urlencode }}&amp;page={{ menu.previous_page_number }}">قبلی</a>{% endif %}
+        <span>{{ menu.number }} از {{ menu.paginator.num_pages }}</span>
+        {% if menu.has_next %}<a href="?category={{ selected|urlencode }}&amp;page={{ menu.next_page_number }}">بعدی</a>{% endif %}
+      </nav>
+      {% endif %}
+    </section>
+    {% if allows_ordering %}
+    <aside class="storefront-cart" aria-labelledby="cart-title">
+      <h2 id="cart-title">سفارش شما</h2>
+      <p id="cart-empty" class="muted">هنوز آیتمی اضافه نشده است.</p>
+      <ul id="cart-items" aria-live="polite"></ul>
+      <form id="order-form" data-order-url="{% url 'cafes:orders:order-list' cafe.slug %}">
+        {% csrf_token %}
+        <label for="customer-phone">شماره موبایل</label>
+        <input id="customer-phone" name="guest_phone" type="tel" autocomplete="tel" required dir="ltr">
+        <label for="customer-name">نام</label>
+        <input id="customer-name" name="guest_name" autocomplete="name" maxlength="100">
+        <button class="button button-primary" type="submit" disabled>ثبت سفارش</button>
+      </form>
+      <p id="order-feedback" role="status" hidden></p>
+      <noscript><p>برای ثبت سفارش، جاوااسکریپت را فعال کنید.</p></noscript>
+    </aside>
+    {% endif %}
+  </div>
+</main>
+{% endblock %}

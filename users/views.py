@@ -9,6 +9,9 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
+from cafes.access import save_with_unique_constraint
+from cafes.models import LEGACY_CAFE_ID
+
 from .models import CustomUser, GuestCustomer
 from .permissions import IsOwnerOrStaff
 from .phone import send_phone_challenge, verify_phone_challenge
@@ -147,8 +150,14 @@ class CustomUserViewSet(viewsets.ModelViewSet):
 
 @extend_schema(tags=["Management - Guests"])
 class GuestCustomerViewSet(viewsets.ModelViewSet):
-    queryset = GuestCustomer.objects.all()
+    queryset = GuestCustomer.objects.filter(cafe_id=LEGACY_CAFE_ID)
     serializer_class = GuestCustomerSerializer
+
+    def perform_create(self, serializer):
+        save_with_unique_constraint(serializer, 'unique_cafe_guest_phone', 'phone_number', cafe_id=LEGACY_CAFE_ID)
+
+    def perform_update(self, serializer):
+        save_with_unique_constraint(serializer, 'unique_cafe_guest_phone', 'phone_number')
 
     def get_permissions(self):
         if self.action == "create_or_get":
@@ -162,6 +171,7 @@ class GuestCustomerViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         GuestCustomer.objects.get_or_create(
+            cafe_id=LEGACY_CAFE_ID,
             phone_number=data["phone_number"],
             defaults={"name": data["name"], "email": data["email"]},
         )

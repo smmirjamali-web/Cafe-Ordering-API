@@ -4,6 +4,9 @@ from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from cafes.access import CafeContext
+from cafes.entitlements import effective_entitlements
+from cafes.models import Cafe
 from orders.models import Order
 
 from .models import PaymentGatewayConfig, PaymentTransaction
@@ -21,13 +24,15 @@ def payment_response(result):
         return Response(result)
     if result.get('error_code') == 'conflict':
         return Response(result, status=status.HTTP_409_CONFLICT)
+    if result.get('error_code') == 'forbidden':
+        return Response(result, status=status.HTTP_403_FORBIDDEN)
     if result.get('retryable'):
         return Response(result, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     return Response(result, status=status.HTTP_400_BAD_REQUEST)
 
 
 @extend_schema(tags=['Payment Methods'])
-class PaymentGatewayConfigViewSet(viewsets.ReadOnlyModelViewSet):
+class PaymentGatewayConfigViewSet(CafeContext, viewsets.ReadOnlyModelViewSet):
     """
     نمایش درگاه‌های پرداخت فعال.
 
@@ -41,9 +46,15 @@ class PaymentGatewayConfigViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = PaymentGatewayConfigSerializer
     permission_classes = [AllowAny]
 
+    def get_queryset(self):
+        gateways = super().get_queryset().filter(cafe_id=self.cafe_id)
+        if not effective_entitlements(self.cafe_id)['allows_online_payments']:
+            return gateways.none()
+        return gateways
+
 
 @extend_schema(tags=['Payments'])
-class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
+class PaymentTransactionViewSet(CafeContext, viewsets.ReadOnlyModelViewSet):
     """
     مشاهده تراکنش‌های کاربر و مدیریت فرایند پرداخت.
     """
@@ -59,6 +70,11 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
     )
 
     serializer_class = PaymentTransactionSerializer
+
+    def cafe_queryset(self):
+        if self.action == 'callback':
+            return Cafe.objects.all()
+        return super().cafe_queryset()
 
     def get_permissions(self):
         """
@@ -77,12 +93,12 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         کاربر عادی فقط تراکنش‌های سفارش‌های خودش را می‌بیند.
         """
 
-        queryset = super().get_queryset()
+        queryset = super().get_queryset().filter(order__cafe_id=self.cafe_id)
 
         if not self.request.user.is_authenticated:
             return queryset.none()
 
-        if self.request.user.is_staff:
+        if self.can_manage_cafe:
             return queryset
 
         return queryset.filter(
@@ -93,7 +109,7 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         detail=False,
         methods=['post'],
     )
-    def initiate(self, request):
+    def initiate(self, request, **kwargs):
         """
         شروع پرداخت سفارش متعلق به کاربر واردشده.
         """
@@ -107,12 +123,9 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         data = serializer.validated_data
 
         # کاربر عادی فقط برای سفارش خودش پرداخت را شروع می‌کند.
-        if request.user.is_staff:
-            order_queryset = Order.objects.all()
-        else:
-            order_queryset = Order.objects.filter(
-                user=request.user
-            )
+        order_queryset = Order.objects.filter(cafe_id=self.cafe_id)
+        if not self.can_manage_cafe:
+            order_queryset = order_queryset.filter(user=request.user)
 
         order = order_queryset.select_related('user', 'guest_customer').filter(
             id=data['order_id']
@@ -151,6 +164,7 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
             gateway_name=data['gateway'],
             customer_email=customer_email,
             customer_phone=customer_phone,
+            cafe_id=self.cafe_id,
         )
 
         return payment_response(result)
@@ -159,7 +173,7 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         detail=False,
         methods=['get', 'post'],
     )
-    def callback(self, request):
+    def callback(self, request, **kwargs):
         """
         دریافت نتیجه بازگشت از درگاه پرداخت.
 
@@ -170,4 +184,5 @@ class PaymentTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         callback_data = request.query_params if request.method == 'GET' else request.data
         serializer = PaymentCallbackSerializer(data=callback_data)
         serializer.is_valid(raise_exception=True)
-        return payment_response(verify_payment(serializer.validated_data['authority']))
+        scope = {'cafe_id': self.cafe_id} if 'cafe_slug' in self.kwargs else {}
+        return payment_response(verify_payment(serializer.validated_data['authority'], **scope))

@@ -1,0 +1,112 @@
+{% extends "cafes/panel/base.html" %}
+{% load static %}
+{% block title %}اشتراک {{ cafe.name }} | پنل مدیریت{% endblock %}
+{% block scripts %}<script type="module" src="{% static 'cafes/panel/subscription.js' %}"></script>{% endblock %}
+{% block body %}
+<div class="shell">
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div><p>پنل مدیریت کافه</p><strong>{{ cafe.name }}</strong></div>
+    </div>
+    <nav class="sidebar-nav" aria-label="مدیریت کافه">
+      <a href="{% url 'cafe_panel:subscription' cafe.slug %}" aria-current="page">اشتراک کافه</a>
+      {% if has_other_cafes %}<a href="{% url 'cafe_panel:index' %}">انتخاب کافه</a>{% endif %}
+    </nav>
+    <form class="sidebar-exit" method="post" action="{% url 'cafe_panel:logout' %}">
+      {% csrf_token %}
+      <button type="submit" class="button button-sidebar">خروج از حساب</button>
+    </form>
+  </aside>
+
+  <main id="subscription-panel" class="content"
+        data-status-url="{% url 'cafes:subscription' cafe.slug %}"
+        data-checkouts-url="{% url 'cafes:subscription-checkouts' cafe.slug %}"
+        data-login-url="{% url 'cafe_panel:login' %}">
+    <header class="page-heading">
+      <div>
+        <p class="page-context">{{ cafe.name }}</p>
+        <h1>مدیریت اشتراک</h1>
+      </div>
+      <span class="sandbox-label"><span aria-hidden="true"></span> محیط آزمایشی زرین‌پال</span>
+    </header>
+
+    {% for message in messages %}
+    <p class="alert alert-{{ message.level_tag }}" role="status">{{ message }}</p>
+    {% endfor %}
+    <div id="panel-alert" class="alert" role="status" hidden></div>
+    <button id="retry-loading" class="button button-secondary" type="button" hidden>بارگیری دوباره</button>
+    <noscript><p class="alert alert-warning">برای مشاهده و پرداخت اشتراک، جاوااسکریپت را فعال کنید.</p></noscript>
+
+    <section class="credit-card" aria-labelledby="credit-title">
+      <div class="credit-summary">
+        <div class="credit-title">
+          <h2 id="credit-title">اعتبار اشتراک</h2>
+          <span id="subscription-status" class="status-pill">در حال دریافت</span>
+        </div>
+        <p id="current-plan" class="credit-plan">—</p>
+        <p id="credit-detail" class="credit-detail">پلن فعلی</p>
+      </div>
+      <div class="credit-expiry">
+        <h3>پایان اعتبار</h3>
+        <p id="subscription-expiry">—</p>
+        <p id="remaining-time" class="credit-detail"></p>
+      </div>
+    </section>
+
+    <section id="pending-section" class="pending-card" aria-labelledby="pending-title" hidden>
+      <div>
+        <h2 id="pending-title">پرداخت در انتظار تأیید</h2>
+        <p id="pending-description" class="muted"></p>
+      </div>
+      <div class="actions">
+        <a id="resume-payment" class="button button-primary" hidden>ادامه پرداخت</a>
+        <button id="verify-payment" type="button" class="button button-secondary" hidden>بررسی وضعیت</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="plans-title" class="panel-section">
+      <div class="section-heading">
+        <div>
+          <h2 id="plans-title">پلن‌های اشتراک</h2>
+          <p id="plan-start-note" class="muted"></p>
+        </div>
+      </div>
+      <div id="plan-list" class="plan-grid" aria-busy="true"><p class="muted">در حال دریافت پلن‌ها…</p></div>
+    </section>
+
+    <section id="scheduled-section" class="panel-section" aria-labelledby="scheduled-title" hidden>
+      <div class="section-heading"><h2 id="scheduled-title">دوره‌های بعدی</h2></div>
+      <ul id="scheduled-list" class="scheduled-list"></ul>
+    </section>
+
+    <section class="panel-section" aria-labelledby="history-title">
+      <div class="section-heading"><h2 id="history-title">سوابق پرداخت</h2></div>
+      <div class="history-card">
+        <p id="history-empty" class="muted history-empty">در حال دریافت سوابق…</p>
+        <div id="history-content" class="table-scroll" hidden>
+          <table>
+            <thead><tr><th scope="col">پلن</th><th scope="col">تاریخ</th><th scope="col">مبلغ</th><th scope="col">وضعیت</th><th scope="col">شماره پیگیری</th></tr></thead>
+            <tbody id="history-rows"></tbody>
+          </table>
+        </div>
+        <button id="more-history" type="button" class="button button-secondary more-button" hidden>نمایش بیشتر</button>
+      </div>
+    </section>
+
+    <form id="panel-csrf" hidden>{% csrf_token %}</form>
+    <dialog id="checkout-dialog" class="checkout-dialog" aria-labelledby="dialog-title">
+      <form method="dialog">
+        <h2 id="dialog-title">تأیید پلن</h2>
+        <p id="dialog-plan"></p>
+        <p id="dialog-start" class="muted"></p>
+        <p id="dialog-error" class="alert alert-error" role="alert" hidden></p>
+        <div class="actions dialog-actions">
+          <button id="start-checkout" type="button" class="button button-primary">رفتن به پرداخت آزمایشی</button>
+          <button id="cancel-checkout" type="submit" value="cancel" class="button button-secondary">انصراف</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</div>
+{% endblock %}

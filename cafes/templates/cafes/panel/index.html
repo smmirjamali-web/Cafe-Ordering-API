@@ -1,0 +1,23 @@
+{% extends "cafes/panel/base.html" %}
+{% block title %}کافه‌های من{% endblock %}
+{% block body %}
+<main class="entry">
+  <section class="entry-card" aria-labelledby="cafes-title">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <h1 id="cafes-title">کافه‌های من</h1>
+    {% if cafes %}
+    <ul class="cafe-list">
+      {% for cafe in cafes %}
+      <li><a href="{% url 'cafe_panel:subscription' cafe.slug %}">{{ cafe.name }}<span aria-hidden="true">←</span></a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">این حساب به بخش اشتراک هیچ کافه‌ای دسترسی ندارد.</p>
+    {% endif %}
+    <form method="post" action="{% url 'cafe_panel:logout' %}">
+      {% csrf_token %}
+      <button type="submit" class="button button-secondary">خروج از حساب</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

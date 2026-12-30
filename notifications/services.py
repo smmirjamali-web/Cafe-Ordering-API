@@ -105,7 +105,7 @@ def process_notification(event_id):
         message = event.notification.message
     else:
         template = NotificationTemplate.objects.filter(
-            notification_type=event.notification_type
+            cafe_id=order.cafe_id, notification_type=event.notification_type,
         ).first()
         if template is None:
             finish_notification(event, status.FAILED, "missing_template")

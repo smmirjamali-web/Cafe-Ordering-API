@@ -2,6 +2,8 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 
+from cafes.admin import LegacyCafeAdmin, legacy_unique_form
+
 from .models import CustomUser, GuestCustomer
 
 
@@ -30,7 +32,8 @@ class CustomUserAdmin(UserAdmin):
 
 
 @admin.register(GuestCustomer)
-class GuestCustomerAdmin(admin.ModelAdmin):
+class GuestCustomerAdmin(LegacyCafeAdmin):
+    form = legacy_unique_form('phone_number')
     list_display = ['name', 'phone_number', 'email', 'total_orders', 'total_spent']
     search_fields = ['name', 'phone_number']
     readonly_fields = ['created_at', 'total_orders', 'total_spent']

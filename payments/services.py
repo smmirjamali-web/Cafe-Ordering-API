@@ -1,10 +1,14 @@
 import logging
 from datetime import timedelta
 
+from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db import transaction as db_transaction
 from django.utils import timezone
 
+from cafes.entitlements import effective_entitlements
+from cafes.models import LEGACY_CAFE_ID
 from notifications.models import OrderNotificationEvent
 from orders.models import Order, Payment
 
@@ -14,12 +18,24 @@ from .zarinpal_gateway import ZarinpalGateway
 logger = logging.getLogger(__name__)
 
 
+def merchant_for_config(config):
+    if config is None:
+        return ''
+    if config.cafe_id == LEGACY_CAFE_ID:
+        if settings.ZARINPAL_SANDBOX and config.sandbox_merchant_id:
+            return config.sandbox_merchant_id
+        return ZarinpalGateway.configured_merchant_id(config.merchant_id)
+    return config.sandbox_merchant_id if settings.ZARINPAL_SANDBOX else config.merchant_id
+
+
 def initiate_payment(
     order_id,
     gateway_name,
     callback_url=None,
     customer_email='',
     customer_phone='',
+    *,
+    cafe_id=LEGACY_CAFE_ID,
 ):
     """Reserve payment using the configured callback, including for legacy callers."""
 
@@ -28,9 +44,12 @@ def initiate_payment(
             'success': False,
             'error': 'درگاه پرداخت پشتیبانی نشده است.',
         }
+    if not effective_entitlements(cafe_id)['allows_online_payments']:
+        return {'success': False, 'error_code': 'forbidden', 'error': 'پرداخت آنلاین در پلن جاری کافه فعال نیست.'}
 
     try:
-        gateway_config = PaymentGatewayConfig.objects.get(
+        gateway_config = PaymentGatewayConfig.objects.select_related('cafe').get(
+            cafe_id=cafe_id,
             gateway_name=gateway_name,
             is_active=True,
         )
@@ -39,13 +58,20 @@ def initiate_payment(
             'success': False,
             'error': 'درگاه پرداخت فعال نیست.',
         }
+    try:
+        gateway_config.validate_callback()
+    except ValidationError:
+        return {'success': False, 'error': 'آدرس بازگشت درگاه این کافه معتبر نیست.'}
+    merchant_id = merchant_for_config(gateway_config)
+    if not merchant_id:
+        return {'success': False, 'error': 'شناسه پذیرنده درگاه این کافه تنظیم نشده است.'}
 
     try:
         # ابتدا سفارش را قفل می‌کنیم تا درخواست‌های هم‌زمان
         # نتوانند هم‌زمان برای آن تراکنش بسازند.
         with db_transaction.atomic():
             order = Order.objects.select_for_update().get(
-                id=order_id
+                id=order_id, cafe_id=cafe_id,
             )
 
             if order.payment_status != 'unpaid' or order.status == 'cancelled':
@@ -87,11 +113,15 @@ def initiate_payment(
                 # اگر شناسه درگاه وجود دارد، همان پرداخت را ادامه بده.
                 # برای این سفارش درخواست پرداخت جدید نمی‌سازیم.
                 if pending_payment.reference_id:
+                    if settings.ZARINPAL_SANDBOX and pending_payment.gateway_sandbox is False:
+                        return {'success': False, 'error_code': 'conflict', 'error': 'حالت درگاه تغییر کرده است.'}
                     return {
                         'success': True,
                         'transaction_id': pending_payment.id,
                         'authority': pending_payment.reference_id,
-                        'payment_url': ZarinpalGateway.payment_url(pending_payment.reference_id),
+                        'payment_url': ZarinpalGateway.payment_url(
+                            pending_payment.reference_id, sandbox=pending_payment.gateway_sandbox,
+                        ),
                         'reused': True,
                     }
 
@@ -112,6 +142,8 @@ def initiate_payment(
             payment_transaction = PaymentTransaction.objects.create(
                 order=order,
                 gateway=gateway_name,
+                gateway_merchant_id=merchant_id,
+                gateway_sandbox=settings.ZARINPAL_SANDBOX,
                 reference_id=None,
                 amount=order.total_amount,
                 status='pending',
@@ -135,7 +167,8 @@ def initiate_payment(
         }
 
     gateway = ZarinpalGateway(
-        merchant_id=ZarinpalGateway.configured_merchant_id(gateway_config.merchant_id),
+        merchant_id=merchant_id,
+        sandbox=payment_transaction.gateway_sandbox,
     )
 
     try:
@@ -275,7 +308,7 @@ def initiate_payment(
 
 
 
-def verify_payment(authority, amount=None):
+def verify_payment(authority, amount=None, *, cafe_id=LEGACY_CAFE_ID):
     """
     تأیید پرداخت با مبلغ ذخیره‌شده در دیتابیس.
 
@@ -296,8 +329,8 @@ def verify_payment(authority, amount=None):
         try:
             payment_transaction = (
                 PaymentTransaction.objects
-                .select_for_update()
-                .get(reference_id=authority)
+                .select_for_update(of=('self',))
+                .get(reference_id=authority, order__cafe_id=cafe_id)
             )
         except PaymentTransaction.DoesNotExist:
             return {
@@ -341,12 +374,18 @@ def verify_payment(authority, amount=None):
                 'error': 'درگاه پرداخت پشتیبانی نشده است.',
             }
 
-        gateway_config = PaymentGatewayConfig.objects.filter(
-            gateway_name=payment_transaction.gateway,
-        ).first()
-
-        merchant_id = ZarinpalGateway.configured_merchant_id(gateway_config.merchant_id if gateway_config else '')
-        if not merchant_id:
+        sandbox = payment_transaction.gateway_sandbox
+        merchant_id = payment_transaction.gateway_merchant_id
+        if sandbox is None:
+            sandbox = settings.ZARINPAL_SANDBOX
+            config = PaymentGatewayConfig.objects.filter(
+                cafe_id=cafe_id, gateway_name=payment_transaction.gateway,
+            ).first()
+            if config is None and cafe_id == LEGACY_CAFE_ID:
+                merchant_id = ZarinpalGateway.configured_merchant_id()
+            else:
+                merchant_id = merchant_for_config(config)
+        if not merchant_id or (settings.ZARINPAL_SANDBOX and not sandbox):
             payment_transaction.verification_attempts += 1
             payment_transaction.next_verification_at = (
                 now + verification_timeout if payment_transaction.verification_attempts < 5 else None
@@ -375,7 +414,7 @@ def verify_payment(authority, amount=None):
 
     # مرحله دوم: تماس با درگاه بدون نگه‌داشتن قفل دیتابیس.
     try:
-        gateway = ZarinpalGateway(merchant_id=merchant_id)
+        gateway = ZarinpalGateway(merchant_id=merchant_id, sandbox=sandbox)
 
         result = gateway.verify_payment(
             authority,
@@ -598,8 +637,11 @@ def resolve_unreferenced_payment_reservation(
             ),
         }
 
+    accessible = PaymentTransaction.objects.all()
+    if not resolved_by.is_superuser:
+        accessible = accessible.filter(order__cafe_id=LEGACY_CAFE_ID)
     try:
-        order_id = PaymentTransaction.objects.values_list(
+        order_id = accessible.values_list(
             'order_id',
             flat=True,
         ).get(pk=transaction_id)

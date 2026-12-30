@@ -2,6 +2,8 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 
+from cafes.models import LEGACY_CAFE_ID, Cafe
+
 from .managers import CustomUserManager
 
 
@@ -40,7 +42,8 @@ class CustomUser(AbstractUser):
 
 class GuestCustomer(models.Model):
     """مشتری میهمان (بدون اکاونت)"""
-    phone_number = models.CharField(max_length=11, unique=True,
+    cafe = models.ForeignKey(Cafe, on_delete=models.PROTECT, default=LEGACY_CAFE_ID, editable=False)
+    phone_number = models.CharField(max_length=11,
                                      verbose_name="شماره تلفن")
     name = models.CharField(max_length=100, verbose_name="نام")
     email = models.EmailField(blank=True, verbose_name="ایمیل")
@@ -52,6 +55,10 @@ class GuestCustomer(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['cafe', 'phone_number'], name='unique_cafe_guest_phone'),
+            models.UniqueConstraint(fields=['cafe', 'id'], name='unique_cafe_guest_identity'),
+        ]
         verbose_name = "مشتری میهمان"
         verbose_name_plural = "مشتری‌های میهمان"
         ordering = ['-created_at']

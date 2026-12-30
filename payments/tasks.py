@@ -7,7 +7,7 @@ from .services import verify_payment
 
 @shared_task(ignore_result=True)
 def retry_payment_verifications():
-    authorities = list(
+    payments = list(
         PaymentTransaction.objects.filter(
             status="pending",
             next_verification_at__lte=timezone.now(),
@@ -15,7 +15,7 @@ def retry_payment_verifications():
             reference_id__isnull=False,
         )
         .order_by("next_verification_at", "pk")
-        .values_list("reference_id", flat=True)[:50]
+        .values_list("reference_id", "order__cafe_id")[:50]
     )
-    for authority in authorities:
-        verify_payment(authority)
+    for authority, cafe_id in payments:
+        verify_payment(authority, cafe_id=cafe_id)

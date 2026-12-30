@@ -1,8 +1,11 @@
+from django.db import transaction
 from drf_spectacular.utils import extend_schema
-from rest_framework import status, viewsets
+from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAdminUser
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+
+from cafes.access import CafeContext, CanManageCafe, save_with_unique_constraint
 
 from .models import DiscountCode, DiscountCodeUsage
 from .serializers import (
@@ -14,7 +17,7 @@ from .serializers import (
 
 
 @extend_schema(tags=['Discounts'])
-class DiscountCodeViewSet(viewsets.ReadOnlyModelViewSet):
+class DiscountCodeViewSet(CafeContext, viewsets.ReadOnlyModelViewSet):
     queryset = DiscountCode.objects.filter(
         is_active=True
     )
@@ -28,13 +31,13 @@ class DiscountCodeViewSet(viewsets.ReadOnlyModelViewSet):
         Admin می‌تواند همه کدها را ببیند.
         """
 
-        if self.request.user.is_staff:
-            return DiscountCode.objects.all().order_by(
+        if self.can_manage_cafe:
+            return DiscountCode.objects.filter(cafe_id=self.cafe_id).order_by(
                 '-created_at'
             )
 
         return DiscountCode.objects.filter(
-            is_active=True
+            cafe_id=self.cafe_id, is_active=True,
         )
 
     def get_serializer_class(self):
@@ -52,14 +55,14 @@ class DiscountCodeViewSet(viewsets.ReadOnlyModelViewSet):
         if self.action == 'validate_code':
             return [AllowAny()]
 
-        return [IsAdminUser()]
+        return [CanManageCafe()]
 
     @extend_schema(request=ValidateDiscountSerializer)
     @action(
         detail=False,
         methods=['post']
     )
-    def validate_code(self, request):
+    def validate_code(self, request, **kwargs):
         """
         بررسی اولیه معتبر بودن کد تخفیف.
         """
@@ -71,7 +74,7 @@ class DiscountCodeViewSet(viewsets.ReadOnlyModelViewSet):
 
         code = (
             DiscountCode.objects
-            .filter(code=code_str)
+            .filter(cafe_id=self.cafe_id, code=code_str)
             .first()
         )
 
@@ -130,8 +133,34 @@ class DiscountCodeViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
 
+class CafeDiscountCodeViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin, DiscountCodeViewSet):
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'cafe_id': self.cafe_id}
+
+    def get_serializer_class(self):
+        if self.action in {'create', 'update', 'partial_update'}:
+            return DiscountCodeDetailSerializer
+        return super().get_serializer_class()
+
+    def perform_create(self, serializer):
+        save_with_unique_constraint(serializer, 'unique_cafe_discount_code', 'code', cafe_id=self.cafe_id)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action in {'update', 'partial_update'}:
+            return queryset.select_for_update()
+        return queryset
+
+    def perform_update(self, serializer):
+        save_with_unique_constraint(serializer, 'unique_cafe_discount_code', 'code')
+
+
 @extend_schema(tags=['Management - Discounts'])
-class DiscountCodeUsageViewSet(viewsets.ReadOnlyModelViewSet):
+class DiscountCodeUsageViewSet(CafeContext, viewsets.ReadOnlyModelViewSet):
     """
     سابقه استفاده از کدهای تخفیف.
     فقط Admin مجاز است.
@@ -147,4 +176,7 @@ class DiscountCodeUsageViewSet(viewsets.ReadOnlyModelViewSet):
     )
 
     serializer_class = DiscountCodeUsageSerializer
-    permission_classes = [IsAdminUser]
+    permission_classes = [CanManageCafe]
+
+    def get_queryset(self):
+        return super().get_queryset().filter(discount_code__cafe_id=self.cafe_id)
