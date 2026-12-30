@@ -296,6 +296,8 @@ SECURE_HSTS_PRELOAD=False
 ZARINPAL_SANDBOX=True
 ZARINPAL_SANDBOX_MERCHANT_ID=00000000-0000-4000-8000-000000000001
 ZARINPAL_MERCHANT_ID=
+SUBSCRIPTION_ZARINPAL_SANDBOX_MERCHANT_ID=00000000-0000-4000-8000-000000000004
+SUBSCRIPTION_ZARINPAL_CALLBACK_ORIGIN=https://127.0.0.1:58443
 KAVEH_NEGAR_API_KEY=
 KAVEH_NEGAR_SENDER=
 ```
@@ -317,6 +319,35 @@ python -m celery -A config beat --loglevel=INFO
 ```
 
 5. Configure Nginx to redirect `127.0.0.1:58080` to `https://127.0.0.1:58443`. On the HTTPS listener, serve `/static/` and `/media/` from the staging static and media directories and proxy application requests to `http://127.0.0.1:58082`. Preserve `Host`, set `X-Forwarded-Proto` to `https`, and overwrite `X-Forwarded-For` with the client address. Use a staging TLS certificate with `127.0.0.1` as an IP subject alternative name. For a self-signed local certificate, verify HTTPS with `curl --cacert <certificate-file>`.
+
+### Upgrade an existing staging database for multi-café support
+
+1. Load `.env.staging` as shown above and confirm it targets the staging PostgreSQL database. Pause web and Celery processes that write to the database during the upgrade. Record the counts for categories, menu items, orders, receipts, and payment transactions before migrating.
+2. Back up the database and media. Create the PostgreSQL dump in a private directory and check that `pg_restore` can list its contents. See the [recovery runbook](docs/operations.md#back-up-and-rehearse-recovery) for a restore rehearsal.
+
+   ```bash
+   umask 077
+   staging_backup_dir="$HOME/.local/state/cafe-staging/backups"
+   mkdir -p "$staging_backup_dir"
+   staging_dump=$(mktemp "$staging_backup_dir/pre-multi-cafe-XXXXXXXX.dump")
+   PGPASSWORD="$DB_PASSWORD" pg_dump --host="$DB_HOST" --port="$DB_PORT" \
+     --username="$DB_USER" --format=custom --file="$staging_dump" "$DB_NAME" &&
+     pg_restore --list "$staging_dump" >/dev/null
+   ```
+
+3. Run the migrations and confirm there are no unapplied migrations or missing migration files. Collect static assets for the storefront and owner panel.
+
+   ```bash
+   python manage.py migrate --plan
+   python manage.py migrate --noinput
+   python manage.py migrate --check
+   python manage.py makemigrations --check --dry-run
+   python manage.py collectstatic --noinput
+   ```
+
+4. Compare the counts again before creating test records. Confirm that the existing catalog, orders, and gateway configuration are attached to `shahin` and that existing receipts and transactions still reference the original orders. Restart Gunicorn, the Celery worker, and one Beat process, then check `/health/ready/` over HTTPS and confirm the worker replies to `inspect ping`.
+
+On staging, deploying commit `90115bd` applied 13 migrations to the existing PostgreSQL database. Before test fixtures were added, the staging database still had its original 1 category, 1 menu item, 2 orders, 2 receipts, and 4 payment transactions. The readiness endpoint and Celery worker responded after startup.
 
 ### Verify the deployment
 
@@ -343,6 +374,19 @@ Follow the [sandbox payment procedure](#testing-payments-with-the-official-zarin
 | Cancellation on a fresh order | The sandbox redirected with `Status=NOK`. The attempt became `failed` and the order remained `unpaid`. | 0 |
 | Verification of a new attempt on the same order without completing checkout | The official sandbox rejected verification. The local callback returned HTTP `400` and the order remained `unpaid`. | 0 |
 | Successful retry on the same order | The sandbox confirmed the 50,000 Toman payment. The order became `paid` and its receipt was available from the API. Successful callback replays and a late cancellation callback left the receipt count at one. A new payment request returned HTTP `409`. | 1 |
+
+### Two-café isolation and Zarinpal sandbox results
+
+The multi-café staging run provisioned two test cafés with distinct menus, separate owner accounts, and a shared customer account. Each café used its own Zarinpal sandbox gateway with a callback at `/api/cafes/<cafe_slug>/payments/transactions/callback/`. Each owner started the subscription checkout using the panel's API and authenticated session. Subscriptions used the platform sandbox merchant and returned through `/api/cafes/<cafe_slug>/subscription/callback/`. Kavenegar OTP and live payments were disabled.
+
+| Scenario | Observed result on staging |
+|---|---|
+| Menu isolation | Each storefront and menu API returned only its café's items. Looking up the other café's item returned HTTP `404`. Trying to order that item returned HTTP `400`. |
+| Order isolation | The shared customer's order list was scoped to the selected café. Looking up the other café's order or starting payment for it returned HTTP `404`. |
+| Order checkout and receipts | The official sandbox confirmed both orders, for 25,000 and 35,000 Toman. Each order became `paid` and had exactly one receipt after callback replay. Sending the callback to the other café returned HTTP `400`. |
+| Subscription renewal | Both owners completed sandbox checkout. Each café's expiry moved forward exactly 30 days from its previous expiry, with no change to the other café. Starting a renewal as the other café's owner returned HTTP `403`. Callback replay kept one paid term per café. |
+
+Initial sandbox requests returned HTTP `503` from the application because it could not complete the connection to the provider. A later run completed both order payments and both renewals. The 94 automated tests also passed on a separate PostgreSQL test database.
 
 ## Production Notes
 
