@@ -1,6 +1,8 @@
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
+from cafes.models import LEGACY_CAFE_ID
+
 from .models import CustomUser, GuestCustomer
 from .phone import PhoneField
 
@@ -89,3 +91,11 @@ class GuestCustomerSerializer(serializers.ModelSerializer):
         model = GuestCustomer
         fields = ["id", "name", "phone_number", "email", "total_orders", "total_spent"]
         read_only_fields = ["id", "total_orders", "total_spent"]
+
+    def validate_phone_number(self, value):
+        guests = GuestCustomer.objects.filter(cafe_id=LEGACY_CAFE_ID, phone_number=value)
+        if self.instance:
+            guests = guests.exclude(pk=self.instance.pk)
+        if guests.exists():
+            raise serializers.ValidationError('This phone number is already registered in this café.')
+        return value

@@ -27,7 +27,7 @@ class IsOrderOwnerOrStaff(BasePermission):
         if not request.user.is_authenticated:
             return False
 
-        if request.user.is_staff:
+        if view.can_manage_cafe or (view.action == "retrieve" and view.can_operate_cafe):
             return True
 
         return obj.user_id == request.user.id

@@ -1,0 +1,30 @@
+{% extends "cafes/panel/base.html" %}
+{% block title %}ورود به پنل مدیریت کافه{% endblock %}
+{% block body %}
+<main class="entry">
+  <section class="entry-card" aria-labelledby="login-title">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <h1 id="login-title">ورود مالک کافه</h1>
+    <p class="muted">با حساب مالک وارد شوید تا اشتراک کافه را مدیریت کنید.</p>
+    <form method="post" class="login-form">
+      {% csrf_token %}
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+      {% if throttled %}
+      <p class="alert alert-warning" role="alert">تعداد تلاش‌ها زیاد است. کمی صبر کنید و دوباره وارد شوید.</p>
+      {% endif %}
+      {% for error in form.non_field_errors %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endfor %}
+      <div class="form-field">
+        {{ form.username.label_tag }}
+        {{ form.username }}
+        {% for error in form.username.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+      </div>
+      <div class="form-field">
+        {{ form.password.label_tag }}
+        {{ form.password }}
+        {% for error in form.password.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+      </div>
+      <button type="submit" class="button button-primary">ورود به پنل</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

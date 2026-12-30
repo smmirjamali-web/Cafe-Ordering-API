@@ -50,10 +50,10 @@ jobs:
       - name: Install development checks
         run: python -m pip install pip-audit bandit ruff==0.17.8 coverage==7.18.0
       - name: Lint Python
-        run: ruff check config menu orders users discounts notifications payments
+        run: ruff check config cafes menu orders users discounts notifications payments
       - name: Run Django tests with branch coverage
         run: |
-          python -m coverage run --branch --source=config,menu,orders,users,discounts,notifications,payments manage.py test
+          python -m coverage run --branch --source=config,cafes,menu,orders,users,discounts,notifications,payments manage.py test
           python -m coverage report --omit='*/migrations/*,*/tests.py,*/test_*.py'
           python -m coverage xml --omit='*/migrations/*,*/tests.py,*/test_*.py'
       - name: Upload coverage report
@@ -78,4 +78,4 @@ jobs:
       - name: Audit Python dependencies
         run: python scripts/audit_dependencies.py
       - name: Run Bandit
-        run: bandit -r config menu orders users discounts notifications payments -x '*/tests.py,*/test_*.py'
+        run: bandit -r config cafes menu orders users discounts notifications payments -x '*/tests.py,*/test_*.py'

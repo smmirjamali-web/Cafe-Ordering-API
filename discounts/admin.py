@@ -1,10 +1,14 @@
 from django.contrib import admin
 
+from cafes.admin import LegacyCafeAdmin, legacy_unique_form
+from cafes.models import LEGACY_CAFE_ID
+
 from .models import DiscountCode, DiscountCodeUsage
 
 
 @admin.register(DiscountCode)
-class DiscountCodeAdmin(admin.ModelAdmin):
+class DiscountCodeAdmin(LegacyCafeAdmin):
+    form = legacy_unique_form('code')
     list_display = ['code', 'discount_type', 'discount_value', 'is_active',
                     'current_usage', 'max_total_usage']
     list_filter = ['discount_type', 'is_active', 'created_at']
@@ -31,8 +35,14 @@ class DiscountCodeAdmin(admin.ModelAdmin):
 
 
 @admin.register(DiscountCodeUsage)
-class DiscountCodeUsageAdmin(admin.ModelAdmin):
+class DiscountCodeUsageAdmin(LegacyCafeAdmin):
+    cafe_lookup = 'discount_code__cafe_id'
     list_display = ['discount_code', 'user', 'guest_phone', 'discount_amount', 'used_at']
-    list_filter = ['discount_code', 'used_at']
+    list_filter = ['used_at']
     search_fields = ['user__phone_number', 'guest_phone', 'discount_code__code']
     readonly_fields = ['used_at']
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'discount_code':
+            kwargs['queryset'] = DiscountCode.objects.filter(cafe_id=LEGACY_CAFE_ID)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)

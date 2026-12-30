@@ -3,7 +3,7 @@
 A REST API backend for a café ordering system, built with Django and Django REST Framework.
 It handles the menu, table QR codes, guest and registered orders, discount codes, online payment through Zarinpal, and SMS order notifications.
 
-This is a backend-only project (no frontend). The interface language is Persian (`fa-ir`), the timezone is `Asia/Tehran`, and prices are in Toman.
+The project includes a shared Persian storefront and café management panel. The timezone is `Asia/Tehran`, and prices are in Toman.
 
 ## Features
 
@@ -140,6 +140,54 @@ Interactive documentation: **`/swagger/`** (OpenAPI schema at `/api/schema/`).
 | Discounts | `/api/discounts/codes/`, `/api/discounts/usage/` | `validate_code` to check a code; the rest is admin only |
 | Payments | `/api/payments/gateways/`, `/api/payments/transactions/` | `transactions/initiate/` starts a payment, `transactions/callback/` receives the gateway response |
 | Notifications | `/api/notifications/notifications/`, `/api/notifications/templates/` | Authenticated or admin access |
+
+### Multi-café storefronts
+
+One Django deployment and PostgreSQL schema serve all cafés. The shared storefront at `/c/<cafe_slug>/` uses the café's name, logo, three hex colors, font preset, and contact details. Menu items inherit their café from their category, and each café can use the same category slug as another café. A table QR opens this storefront with the table selected.
+
+| Endpoint | Access |
+|---|---|
+| `GET /api/cafes/<cafe_slug>/` | Public branding for a published café |
+| `PATCH /api/cafes/<cafe_slug>/` | A café owner or manager can update its branding |
+| `/api/cafes/<cafe_slug>/menu/categories/` | Public reads of active categories; member-only management |
+| `/api/cafes/<cafe_slug>/menu/items/` | Public reads of available items; member-only management |
+| `/api/cafes/<cafe_slug>/menu/tables/` | Owners and managers manage tables. Employees can view tables and obtain QR codes. |
+| `/api/cafes/<cafe_slug>/orders/orders/` | Customers can create orders and signed-in customers can read their own orders; café managers manage the café's orders |
+| `/api/cafes/<cafe_slug>/discounts/codes/` | Café managers create and update discounts; customers can use `validate_code/` and apply valid codes to their orders |
+| `/api/cafes/<cafe_slug>/payments/transactions/` | Start and check payments for orders belonging to the café |
+| `/api/cafes/<cafe_slug>/orders/payments/` | Customers can read their receipts; café managers can read their café's receipts |
+| `/api/cafes/<cafe_slug>/members/` | Owners manage employee and manager memberships for existing accounts |
+| `/api/cafes/<cafe_slug>/notifications/templates/` | Owners and managers manage the café's own notification templates |
+
+The platform superuser provisions cafés and assigns owners in Django admin. Owners manage subscriptions, memberships, and café settings. Managers manage the catalog, discounts, and café operations. Employees can view tables and update order progress. Customers use a shared login and only see their own orders at the selected café. For manually managed cafés, set a future subscription expiry to publish the storefront. An expired or suspended storefront returns HTTP `404`.
+
+The migrations attach the existing data to `shahin` and preserve image paths, QR values, order relations, and payment references. Legacy routes continue to serve that café. For new cafés, table numbers, discount codes, and guest records are scoped to the café. Each generated QR code resolves to an active table within its café.
+
+The platform administrator creates an active Zarinpal gateway for each café in Django admin. In sandbox mode, set that café's `sandbox_merchant_id` and its HTTPS callback URL ending in `/api/cafes/<cafe_slug>/payments/transactions/callback/`. The initial café also supports the legacy environment variables and callback. Verification of a pending transaction uses the merchant and gateway mode recorded when payment started. Callback verification is scoped to the café and can settle an existing transaction after its subscription expires.
+
+### Owner-managed subscriptions
+
+Open `/manage/` and sign in with the café owner's phone number and password. The subscription page shows the current plan, expiry, upcoming terms, and checkout history. The Pay button opens the Zarinpal sandbox and the gateway returns the browser to the same café's panel. Use **Review payment status** to recheck a pending payment. Serve the collected `cafes/panel/` static assets alongside the other Django assets.
+
+Create active subscription plans with their prices in Toman and their durations in days under **Subscription plans** in Django admin. Configure the platform's sandbox merchant and HTTPS callback origin separately from the gateways used for customer orders.
+
+Plans can set limits for new menu items, tables, and staff memberships, and can control order creation and online payments. The purchase records these settings with its price and duration. When a later plan has a smaller limit, records remain available and new additions are restricted until the count drops below that limit.
+
+```env
+SUBSCRIPTION_ZARINPAL_SANDBOX_MERCHANT_ID=00000000-0000-4000-8000-000000000001
+SUBSCRIPTION_ZARINPAL_CALLBACK_ORIGIN=https://127.0.0.1:58443
+```
+
+The owner can access these endpoints even after the café's subscription expires. Use the cafe slug in each route and authenticate with the owner's account.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/cafes/<cafe_slug>/subscription/` | Current plan, expiry, scheduled plans, and available plans |
+| `GET /api/cafes/<cafe_slug>/subscription/checkouts/` | Checkout history and pending payment links |
+| `POST /api/cafes/<cafe_slug>/subscription/checkouts/` | Choose a plan such as `{"plan": "basic"}` and open the returned sandbox payment link |
+| `POST /api/cafes/<cafe_slug>/subscription/checkouts/<checkout_id>/verify/` | Recheck a payment after an interrupted return from the gateway |
+
+Select the current plan to renew it, or another plan to schedule a change. After verification, the purchased period starts at the later of the current expiry or the confirmation time. The server uses the price and duration recorded at checkout. Repeated callbacks return the same reference and period. The platform's subscription callback is generated at `/api/cafes/<cafe_slug>/subscription/callback/`, and subscription payments run in the official Zarinpal sandbox.
 
 ### Creating an order
 
@@ -297,6 +345,8 @@ Follow the [sandbox payment procedure](#testing-payments-with-the-official-zarin
 | Successful retry on the same order | The sandbox confirmed the 50,000 Toman payment. The order became `paid` and its receipt was available from the API. Successful callback replays and a late cancellation callback left the receipt count at one. A new payment request returned HTTP `409`. | 1 |
 
 ## Production Notes
+
+See the [deployment and recovery runbook](docs/operations.md) for custom-domain setup, readiness checks, database backup and restore, and monitoring.
 
 - When `DEBUG=False`, HTTPS redirection is enabled and HSTS defaults to one year. Set `SECURE_SSL_REDIRECT=False` only for a deliberate exception.
 - When the reverse proxy terminates TLS and overwrites `X-Forwarded-Proto`, set `TRUST_PROXY_SSL_HEADER=True`. Enable `SECURE_HSTS_INCLUDE_SUBDOMAINS` and `SECURE_HSTS_PRELOAD` only where the domain and its subdomains meet those requirements.

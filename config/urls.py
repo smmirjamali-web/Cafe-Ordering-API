@@ -10,6 +10,8 @@ from rest_framework_simplejwt.views import (
     TokenRefreshView,
 )
 
+from . import health
+
 
 class ThrottledTokenObtainPairView(TokenObtainPairView):
     throttle_scope = 'auth_sensitive'
@@ -27,9 +29,14 @@ class ThrottledTokenRefreshView(TokenRefreshView):
 
 
 urlpatterns = [
+    path('', include('cafes.storefront_urls')),
+    path('health/live/', health.live, name='health-live'),
+    path('health/ready/', health.ready, name='health-ready'),
     path('admin/', admin.site.urls),
+    path('manage/', include('cafes.panel_urls')),
     path('api/token/', ThrottledTokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/token/refresh/', ThrottledTokenRefreshView.as_view(), name='token_refresh'),
+    path('api/cafes/', include('cafes.urls')),
     path('api/menu/', include('menu.urls')),
     path('api/orders/', include('orders.urls')),
     path('api/users/', include('users.urls')),

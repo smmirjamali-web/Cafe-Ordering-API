@@ -425,10 +425,7 @@ class InitiatePaymentServiceTests(TestCase):
         mock_request.return_value = {
             'success': True,
             'authority': 'AUTH-SECOND-TEST',
-            'payment_url': (
-                'https://www.zarinpal.com/pg/StartPay/'
-                'AUTH-SECOND-TEST'
-            ),
+            'payment_url': ZarinpalGateway.payment_url('AUTH-SECOND-TEST'),
         }
 
         first_result = initiate_payment(

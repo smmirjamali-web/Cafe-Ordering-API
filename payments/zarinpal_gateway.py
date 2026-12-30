@@ -22,16 +22,21 @@ class ZarinpalGateway:
         return settings.ZARINPAL_MERCHANT_ID or fallback
 
     @staticmethod
-    def payment_url(authority):
-        host = 'sandbox.zarinpal.com' if settings.ZARINPAL_SANDBOX else 'www.zarinpal.com'
+    def payment_url(authority, *, sandbox=None):
+        sandbox = settings.ZARINPAL_SANDBOX if sandbox is None else sandbox
+        host = 'sandbox.zarinpal.com' if sandbox else 'www.zarinpal.com'
         return f'https://{host}/pg/StartPay/{authority}'
 
-    def __init__(self, merchant_id=None, api_url=None):
-        self.merchant_id = merchant_id or self.configured_merchant_id()
-
-        self.api_url = (
-            api_url or settings.ZARINPAL_API_URL
-        ).rstrip('/')
+    def __init__(self, merchant_id=None, api_url=None, *, sandbox=None):
+        self.merchant_id = self.configured_merchant_id() if merchant_id is None else merchant_id
+        self.sandbox = settings.ZARINPAL_SANDBOX if sandbox is None else sandbox
+        if api_url is None:
+            if self.sandbox == settings.ZARINPAL_SANDBOX:
+                api_url = settings.ZARINPAL_API_URL
+            else:
+                host = 'sandbox.zarinpal.com' if self.sandbox else 'api.zarinpal.com'
+                api_url = f'https://{host}/pg/v4'
+        self.api_url = api_url.rstrip('/')
 
         self.request_url = (
             f'{self.api_url}/payment/request.json'
@@ -48,6 +53,8 @@ class ZarinpalGateway:
         customer_email,
         customer_phone,
         callback_url,
+        *,
+        description=None,
     ):
         """درخواست پرداخت از زرین‌پال."""
 
@@ -67,7 +74,7 @@ class ZarinpalGateway:
             'merchant_id': self.merchant_id,
             'amount': int(amount),
             'currency': 'IRT',
-            'description': (
+            'description': description or (
                 f'سفارش #{order_id} - کافه شاهین'
             ),
             'email': customer_email,
@@ -134,7 +141,7 @@ class ZarinpalGateway:
             return {
                 'success': True,
                 'authority': authority,
-                'payment_url': self.payment_url(authority),
+                'payment_url': self.payment_url(authority, sandbox=self.sandbox),
             }
 
         return {

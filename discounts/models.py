@@ -5,9 +5,12 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
+from cafes.models import LEGACY_CAFE_ID, Cafe
+
 
 class DiscountCode(models.Model):
     """کدهای تخفیف"""
+    cafe = models.ForeignKey(Cafe, on_delete=models.PROTECT, default=LEGACY_CAFE_ID, editable=False)
 
     DISCOUNT_TYPE = [
         ('percentage', 'درصد'),
@@ -16,7 +19,6 @@ class DiscountCode(models.Model):
 
     code = models.CharField(
         max_length=50,
-        unique=True,
         verbose_name="کد تخفیف",
     )
 
@@ -92,6 +94,7 @@ class DiscountCode(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        constraints = [models.UniqueConstraint(fields=['cafe', 'code'], name='unique_cafe_discount_code')]
         verbose_name = "کد تخفیف"
         verbose_name_plural = "کدهای تخفیف"
         ordering = ['-created_at']

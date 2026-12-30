@@ -7,6 +7,9 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html
 
+from cafes.admin import LegacyCafeAdmin
+from cafes.models import LEGACY_CAFE_ID, Cafe
+
 from .models import (
     PaymentGatewayConfig,
     PaymentReservationResolution,
@@ -33,10 +36,19 @@ class PaymentReservationResolutionForm(forms.Form):
 
 
 @admin.register(PaymentGatewayConfig)
-class PaymentGatewayConfigAdmin(admin.ModelAdmin):
-    list_display = ['gateway_name', 'is_active']
+class PaymentGatewayConfigAdmin(LegacyCafeAdmin):
+    platform_wide = True
+    list_display = ['gateway_name', 'cafe', 'is_active']
     list_editable = ['is_active']
     readonly_fields = ['created_at', 'updated_at']
+
+    def get_readonly_fields(self, request, obj=None):
+        return [*self.readonly_fields, 'cafe'] if obj else self.readonly_fields
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'cafe' and not request.user.is_superuser:
+            kwargs['queryset'] = Cafe.objects.filter(pk=LEGACY_CAFE_ID)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
 
 class PendingReferenceFilter(admin.SimpleListFilter):
@@ -67,7 +79,9 @@ class PendingReferenceFilter(admin.SimpleListFilter):
 
 
 @admin.register(PaymentTransaction)
-class PaymentTransactionAdmin(admin.ModelAdmin):
+class PaymentTransactionAdmin(LegacyCafeAdmin):
+    platform_wide = True
+    cafe_lookup = 'order__cafe_id'
     list_display = [
         'id',
         'reference_id',
@@ -257,7 +271,9 @@ class PaymentTransactionAdmin(admin.ModelAdmin):
 
 
 @admin.register(PaymentReservationResolution)
-class PaymentReservationResolutionAdmin(admin.ModelAdmin):
+class PaymentReservationResolutionAdmin(LegacyCafeAdmin):
+    platform_wide = True
+    cafe_lookup = 'transaction__order__cafe_id'
     list_display = [
         'transaction',
         'resolved_by',

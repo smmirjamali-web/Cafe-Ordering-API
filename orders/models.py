@@ -1,12 +1,14 @@
 from django.conf import settings
 from django.db import models
 
+from cafes.models import LEGACY_CAFE_ID, Cafe
 from menu.models import MenuItem, Table
 from users.models import GuestCustomer
 
 
 class Order(models.Model):
     """سفارشات مشتری‌ها"""
+    cafe = models.ForeignKey(Cafe, on_delete=models.PROTECT, default=LEGACY_CAFE_ID, editable=False)
     STATUS_CHOICES = [
         ('pending', 'درحال انتظار'),
         ('confirmed', 'تایید شده'),
@@ -68,6 +70,7 @@ class Order(models.Model):
         verbose_name = "سفارش"
         verbose_name_plural = "سفارشات"
         indexes = [
+            models.Index(fields=['cafe', '-created_at']),
             models.Index(fields=['table', '-created_at']),
             models.Index(fields=['status']),
             models.Index(fields=['user', '-created_at']),

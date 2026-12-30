@@ -2,6 +2,7 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+from cafes.models import LEGACY_CAFE_ID, Cafe
 from orders.models import Order
 from users.models import GuestCustomer
 
@@ -83,7 +84,8 @@ class Notification(models.Model):
 
 class NotificationTemplate(models.Model):
     """قالب‌های متن یادآوری"""
-    notification_type = models.CharField(max_length=30, unique=True,
+    cafe = models.ForeignKey(Cafe, on_delete=models.PROTECT, default=LEGACY_CAFE_ID, editable=False)
+    notification_type = models.CharField(max_length=30,
                                         verbose_name="نوع یادآوری")
 
     sms_template = models.TextField(verbose_name="قالب پیامک")
@@ -97,6 +99,7 @@ class NotificationTemplate(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        constraints = [models.UniqueConstraint(fields=['cafe', 'notification_type'], name='unique_cafe_notification_type')]
         verbose_name = "قالب یادآوری"
         verbose_name_plural = "قالب‌های یادآوری"
 
